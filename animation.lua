@@ -1,0 +1,1682 @@
+
+
+pcall(function()
+
+if not game.Players.LocalPlayer.Character or game.Players.LocalPlayer.Character:WaitForChild("Humanoid").RigType ~= Enum.HumanoidRigType.R15 then 
+    game.StarterGui:SetCore("SendNotification", {Title = "R6", Text = "You're on R6, bro. Change to R15!", Duration = 60})
+    return
+end
+
+local st = os.clock()
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local camera = workspace.CurrentCamera
+
+cloneref = cloneref or function(o) return o end
+local BaltGui = cloneref(game:GetService("CoreGui")) or game:GetService("CoreGui") or game.Players.LocalPlayer:WaitForChild("PlayerGui")
+
+
+local Notifbro = {}
+function Notify(titletxt, text, time)
+    coroutine.wrap(function()
+        local GUI = Instance.new("ScreenGui")
+        local Main = Instance.new("Frame", GUI)
+        local title = Instance.new("TextLabel", Main)
+        local message = Instance.new("TextLabel", Main)
+
+        GUI.Name = "BackgroundNotif"
+        GUI.Parent = BaltGui
+
+        local sw = workspace.CurrentCamera.ViewportSize.X
+        local sh = workspace.CurrentCamera.ViewportSize.Y
+        local nh = sh / 7
+        local nw = sw / 5
+
+        Main.Name = "MainFrame"
+        Main.BackgroundColor3 = Color3.new(0.156863, 0.156863, 0.156863)
+        Main.BackgroundTransparency = 0.2
+        Main.BorderSizePixel = 0
+        Main.Size = UDim2.new(0, nw, 0, nh)
+
+        title.BackgroundColor3 = Color3.new(0, 0, 0)
+        title.BackgroundTransparency = 0.9
+        title.Size = UDim2.new(1, 0, 0, nh / 2)
+        title.Font = Enum.Font.GothamBold
+        title.Text = titletxt
+        title.TextColor3 = Color3.new(1, 1, 1)
+        title.TextScaled = true
+
+        message.BackgroundColor3 = Color3.new(0, 0, 0)
+        message.BackgroundTransparency = 1
+        message.Position = UDim2.new(0, 0, 0, nh / 2)
+        message.Size = UDim2.new(1, 0, 1, -nh / 2)
+        message.Font = Enum.Font.Gotham
+        message.Text = text
+        message.TextColor3 = Color3.new(1, 1, 1)
+        message.TextScaled = true
+
+        local offset = 50
+        for _, notif in ipairs(Notifbro) do
+            offset = offset + notif.Size.Y.Offset + 10
+        end
+
+        Main.Position = UDim2.new(1, 5, 0, offset)
+        table.insert(Notifbro, Main)
+
+        task.wait(0.1)
+        Main:TweenPosition(UDim2.new(1, -nw, 0, offset), Enum.EasingDirection.Out, Enum.EasingStyle.Bounce, 0.5, true)
+        Main:TweenSize(UDim2.new(0, nw * 1.06, 0, nh * 1.06), Enum.EasingDirection.Out, Enum.EasingStyle.Elastic, 0.5, true)
+        task.wait(0.1)
+        Main:TweenSize(UDim2.new(0, nw, 0, nh), Enum.EasingDirection.Out, Enum.EasingStyle.Elastic, 0.2, true)
+
+        task.wait(time)
+
+        Main:TweenSize(UDim2.new(0, nw * 1.06, 0, nh * 1.06), Enum.EasingDirection.In, Enum.EasingStyle.Elastic, 0.2, true)
+        task.wait(0.2)
+        Main:TweenSize(UDim2.new(0, nw, 0, nh), Enum.EasingDirection.In, Enum.EasingStyle.Elastic, 0.2, true)
+        task.wait(0.2)
+        Main:TweenPosition(UDim2.new(1, 5, 0, offset), Enum.EasingDirection.In, Enum.EasingStyle.Bounce, 0.5, true)
+        task.wait(0.1)
+
+        GUI:Destroy()
+        for i, notif in ipairs(Notifbro) do
+            if notif == Main then
+                table.remove(Notifbro, i)
+                break
+            end
+        end
+
+        for i, notif in ipairs(Notifbro) do
+            local newOffset = 50 + (nh + 10) * (i - 1)
+            notif:TweenPosition(UDim2.new(1, -nw, 0, newOffset), Enum.EasingDirection.Out, Enum.EasingStyle.Bounce, 0.5, true)
+        end
+    end)()
+end
+
+task.wait(0.1)
+
+local guiName = "BaltVerificator"
+if BaltGui:FindFirstChild(guiName) then
+    Notify("Error","Script Already Executed", 1)
+    return
+end
+
+
+-- ==================== Balt: мгновенные анимации ====================
+-- Применяет сохранённые анимации сразу после инжекта (за долю секунды),
+-- мгновенно восстанавливает их после респавна (без фриза персонажа,
+-- без звуков воды, ходьба не блокируется) и следит, чтобы они
+-- не пропадали, пока скрипт запущен.
+local CONFIG_FILE = "BaltAnimation.json"
+local lastAnimations = {}
+
+-- Быстрое применение всех сохранённых анимаций за один кадр:
+-- никаких freeze/unfreeze, никаких wait'ов и никаких смен состояния Swimming.
+local function applyAnimationsInstant(character)
+    character = character or Players.LocalPlayer.Character
+    if not character then return false end
+    local Animate = character:FindFirstChild("Animate")
+    if not Animate then return false end
+    local Hum = character:FindFirstChildOfClass("Humanoid") or character:FindFirstChildOfClass("AnimationController")
+
+    local applied = false
+    pcall(function()
+        local function setId(animSetName, animName, id)
+            if id == nil then return end
+            local set = Animate:FindFirstChild(animSetName)
+            if not set then return end
+            local anim = set:FindFirstChild(animName)
+            if not anim then return end
+            anim.AnimationId = "http://www.roblox.com/asset/?id=" .. tostring(id)
+            applied = true
+        end
+
+        if type(lastAnimations.Idle) == "table" then
+            setId("idle", "Animation1", lastAnimations.Idle[1])
+            setId("idle", "Animation2", lastAnimations.Idle[2])
+        end
+        setId("walk", "WalkAnim", lastAnimations.Walk)
+        setId("run", "RunAnim", lastAnimations.Run)
+        setId("jump", "JumpAnim", lastAnimations.Jump)
+        setId("fall", "FallAnim", lastAnimations.Fall)
+        setId("climb", "ClimbAnim", lastAnimations.Climb)
+        setId("swim", "Swim", lastAnimations.Swim)
+        setId("swimidle", "SwimIdle", lastAnimations.SwimIdle)
+    end)
+
+    -- заставляем стандартный Animate подхватить новые id сразу же,
+    -- но БЕЗ PlatformStand/анкора и БЕЗ состояния Swimming:
+    -- персонаж остаётся управляемым и звуков воды нет
+    if applied and Hum then
+        pcall(function()
+            Hum:ChangeState(Enum.HumanoidStateType.Freefall)
+        end)
+    end
+    return applied
+end
+
+-- Загружаем сохранённый конфиг (старый MeWhenUrMom.json переносится один раз)
+do
+    local configData = nil
+    if isfile(CONFIG_FILE) then
+        local ok, decoded = pcall(function()
+            return HttpService:JSONDecode(readfile(CONFIG_FILE))
+        end)
+        if ok and type(decoded) == "table" then
+            configData = decoded
+        end
+    end
+    if not configData and isfile("MeWhenUrMom.json") then
+        local ok, decoded = pcall(function()
+            return HttpService:JSONDecode(readfile("MeWhenUrMom.json"))
+        end)
+        if ok and type(decoded) == "table" then
+            configData = decoded
+            pcall(function()
+                writefile(CONFIG_FILE, readfile("MeWhenUrMom.json"))
+            end)
+        end
+    end
+    if configData then
+        for key, value in pairs(configData) do
+            lastAnimations[key] = value
+        end
+    end
+end
+
+-- применяем мгновенно прямо здесь, до построения GUI и загрузки базы
+if next(lastAnimations) then
+    if applyAnimationsInstant() then
+        Notify("Balt", "Animations applied instantly", 2)
+    end
+else
+    Notify("Balt", "No saved animations found", 3)
+end
+
+-- респавн: применяем мгновенно, без фриза и звуков воды
+Players.LocalPlayer.CharacterAdded:Connect(function(character)
+    character:WaitForChild("Humanoid")
+    local animate = character:WaitForChild("Animate", 10)
+    if not animate then
+        Notify("Error", "Animate script not found after respawn!", 5)
+        return
+    end
+    applyAnimationsInstant(character)
+end)
+
+-- watchdog: анимации не должны пропадать, пока Balt заинжектчен
+task.spawn(function()
+    while true do
+        task.wait(1)
+        if next(lastAnimations) then
+            local char = Players.LocalPlayer.Character
+            if char then
+                local Animate = char:FindFirstChild("Animate")
+                if Animate then
+                    local needsReapply = false
+                    pcall(function()
+                        local function checkId(animSetName, animName, expectedId)
+                            if expectedId == nil then return end
+                            local set = Animate:FindFirstChild(animSetName)
+                            local anim = set and set:FindFirstChild(animName)
+                            if anim and anim.AnimationId ~= "http://www.roblox.com/asset/?id=" .. tostring(expectedId) then
+                                needsReapply = true
+                            end
+                        end
+                        if type(lastAnimations.Idle) == "table" then
+                            checkId("idle", "Animation1", lastAnimations.Idle[1])
+                            checkId("idle", "Animation2", lastAnimations.Idle[2])
+                        end
+                        checkId("walk", "WalkAnim", lastAnimations.Walk)
+                        checkId("run", "RunAnim", lastAnimations.Run)
+                        checkId("jump", "JumpAnim", lastAnimations.Jump)
+                        checkId("fall", "FallAnim", lastAnimations.Fall)
+                        checkId("climb", "ClimbAnim", lastAnimations.Climb)
+                        checkId("swim", "Swim", lastAnimations.Swim)
+                        checkId("swimidle", "SwimIdle", lastAnimations.SwimIdle)
+                    end)
+                    if needsReapply then
+                        applyAnimationsInstant(char)
+                    end
+                end
+            end
+        end
+    end
+end)
+-- ==========================================================
+
+
+
+local function getScaledSize(relativeWidth, relativeHeight)
+    local viewportSize = camera.ViewportSize
+    return UDim2.new(0, math.floor(viewportSize.X * relativeWidth), 0, math.floor(viewportSize.Y * relativeHeight))
+end
+
+
+local core = cloneref(game.CoreGui)
+local old = core:FindFirstChild("DraggableGui")
+if old then old:Destroy() end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "DraggableGui"
+screenGui.Parent = core
+
+
+local frame = Instance.new("TextButton")
+frame.Name = "BaltBro"
+frame.Text = ""
+frame.Size = getScaledSize(0.3, 0.4)
+frame.Position = UDim2.new(0.5, -getScaledSize(0.3,0.4).X.Offset/2, 0.5, -getScaledSize(0.3,0.4).Y.Offset/2)
+frame.BackgroundColor3 = Color3.fromRGB(50,50,50)
+frame.BackgroundTransparency = 0.2
+frame.BorderSizePixel = 2
+frame.BorderColor3 = Color3.new(0,0,0)
+frame.Active = true
+frame.Draggable = true
+frame.Parent = screenGui
+
+local holding = false
+local startTime = 0
+local startPos
+
+local function fadeOut()
+    local t = frame.BackgroundTransparency
+    while t < 1 do
+        if t < 0.7 then
+            t = t + 0.05
+        else
+            t = t + 0.015
+        end
+        if t > 1 then t = 1 end
+        frame.BackgroundTransparency = t
+        task.wait(0.02)
+    end
+end
+
+local function fadeIn()
+    local t = frame.BackgroundTransparency
+    while t > 0.2 do
+        if t > 0.7 then
+            t = t - 0.015
+        else
+            t = t - 0.05
+        end
+        if t < 0.2 then t = 0.2 end
+        frame.BackgroundTransparency = t
+        task.wait(0.02)
+    end
+end
+
+
+
+
+local labelSize = UDim2.new(1, 0, 0.1, 0)
+
+local baltLabel = Instance.new("TextLabel")
+baltLabel.Name = "BaltLabel"
+baltLabel.Text = "BALT"
+baltLabel.Font = Enum.Font.SourceSansBold
+baltLabel.TextScaled = true
+baltLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+baltLabel.BackgroundTransparency = 1
+baltLabel.Size = labelSize
+baltLabel.Position = UDim2.new(0, 0, 0, 0)
+baltLabel.Parent = frame
+
+local searchBar = Instance.new("TextBox")
+searchBar.Name = "SearchBar"
+searchBar.Text = ""
+searchBar.PlaceholderText = "Search..."
+searchBar.Font = Enum.Font.SourceSans
+searchBar.TextScaled = true
+searchBar.TextColor3 = Color3.fromRGB(200, 200, 200)
+searchBar.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+searchBar.BorderSizePixel = 0
+searchBar.Size = UDim2.new(0.9, 0, 0.2, 0)
+searchBar.Position = UDim2.new(0.05, 0, 0.10, 0)
+searchBar.ClearTextOnFocus = true
+searchBar.Parent = frame
+
+local scrollFrame = Instance.new("ScrollingFrame")
+scrollFrame.Name = "ScrollFrame"
+scrollFrame.Size = UDim2.new(0.9, 0, 0.7, 0)
+scrollFrame.Position = UDim2.new(0.05, 0, 0.3, 0)
+scrollFrame.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+scrollFrame.BorderSizePixel = 0
+scrollFrame.ScrollBarThickness = 0
+scrollFrame.ScrollingDirection = Enum.ScrollingDirection.Y
+scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+scrollFrame.ScrollBarImageTransparency = 1
+scrollFrame.Parent = frame
+
+
+local buttons = {}
+
+local createdSet = {}
+
+
+local function createTheButton(text, callback)
+    if createdSet[text] then
+        return
+    end
+    createdSet[text] = true
+
+    local button = Instance.new("TextButton")
+    button.Text = text
+    button.Font = Enum.Font.SourceSansBold
+    button.TextScaled = true
+    button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    button.Size = UDim2.new(1, 0, 0, 40)
+    button.Position = UDim2.new(1, 0, 0, #buttons * 45)
+    button.BackgroundTransparency = 1
+    button.BorderSizePixel = 0
+    button.Parent = scrollFrame
+
+    button.MouseButton1Click:Connect(function()
+        pcall(callback)
+    end)
+
+    local tweenInfoLocal = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local goal = {
+        Position = UDim2.new(0, 0, 0, #buttons * 45),
+        BackgroundTransparency = 0
+    }
+    local tween = TweenService:Create(button, tweenInfoLocal, goal)
+    tween:Play()
+
+    table.insert(buttons, button)
+    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, #buttons * 45)
+end
+
+
+searchBar:GetPropertyChangedSignal("Text"):Connect(function()
+    local searchText = searchBar.Text:lower()
+    local order = 0
+    for _, button in ipairs(buttons) do
+        if searchText == "" or button.Text:lower():find(searchText) then
+            button.Visible = true
+            button:TweenPosition(UDim2.new(0, 0, 0, order * 45), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.12, true)
+            order += 1
+        else
+            button.Visible = false
+        end
+    end
+    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, order * 45)
+end)
+
+OriginalAnimations = {
+    ["Idle"] = {
+        ["2016 Animation (mm2)"] = {"387947158", "387947464"},
+        ["(UGC) Oh Really?"] = {"98004748982532", "98004748982532"},
+        ["Astronaut"] = {"891621366", "891633237"},
+        ["Adidas Community"] = {"122257458498464", "102357151005774"},
+        ["Bold"] = {"16738333868", "16738334710"},
+        ["(UGC) Slasher"] = {"140051337061095", "140051337061095"},
+        ["(UGC) Retro"] = {"80479383912838", "80479383912838"},
+        ["(UGC) Magician"] = {"139433213852503", "139433213852503"},
+        ["(UGC) John Doe"] = {"72526127498800", "72526127498800"},
+        ["(UGC) Noli"] = {"139360856809483", "139360856809483"},
+        ["(UGC) Coolkid"] = {"95203125292023", "95203125292023"},
+        ["(UGC) Survivor Injured"] = {"73905365652295", "73905365652295"},
+        ["(UGC) Retro Zombie"] = {"90806086002292", "90806086002292"},
+        ["(UGC) 1x1x1x1"] = {"76780522821306", "76780522821306"},
+        ["Borock"] = {"3293641938", "3293642554"},
+        ["Bubbly"] = {"910004836", "910009958"},
+        ["Cartoony"] = {"742637544", "742638445"},
+        ["Confident"] = {"1069977950", "1069987858"},
+        ["Catwalk Glam"] = {"133806214992291", "94970088341563"},
+        ["Cowboy"] = {"1014390418", "1014398616"},
+        ["Drooling Zombie"] = {"3489171152", "3489171152"},
+        ["Elder"] = {"10921101664", "10921102574"},
+        ["Ghost"] = {"616006778", "616008087"},
+        ["Knight"] = {"657595757", "657568135"},
+        ["Levitation"] = {"616006778", "616008087"},
+        ["Mage"] = {"707742142", "707855907"},
+        ["MrToilet"] = {"4417977954", "4417978624"},
+        ["Ninja"] = {"656117400", "656118341"},
+        ["NFL"] = {"92080889861410", "74451233229259"},
+        ["OldSchool"] = {"10921230744", "10921232093"},
+        ["Patrol"] = {"1149612882", "1150842221"},
+        ["Pirate"] = {"750781874", "750782770"},
+        ["Default Retarget"] = {"95884606664820", "95884606664820"},
+        ["Very Long"] = {"18307781743", "18307781743"},
+        ["Sway"] = {"560832030", "560833564"},
+        ["Popstar"] = {"1212900985", "1150842221"},
+        ["Princess"] = {"941003647", "941013098"},
+        ["R6"] = {"12521158637", "12521162526"},
+        ["R15 Reanimated"] = {"4211217646", "4211218409"},
+        ["Realistic"] = {"17172918855", "17173014241"},
+        ["Robot"] = {"616088211", "616089559"},
+        ["Sneaky"] = {"1132473842", "1132477671"},
+        ["Sports (Adidas)"] = {"18537376492", "18537371272"},
+        ["Soldier"] = {"3972151362", "3972151362"},
+        ["Stylish"] = {"616136790", "616138447"},
+        ["Stylized Female"] = {"4708191566", "4708192150"},
+        ["Superhero"] = {"10921288909", "10921290167"},
+        ["Toy"] = {"782841498", "782845736"},
+        ["Udzal"] = {"3303162274", "3303162549"},
+        ["Vampire"] = {"1083445855", "1083450166"},
+        ["Werewolf"] = {"1083195517", "1083214717"},
+        ["Wicked (Popular)"] = {"118832222982049", "76049494037641"},
+        ["No Boundaries (Walmart)"] = {"18747067405", "18747063918"},
+        ["Zombie"] = {"616158929", "616160636"},
+        ["(UGC) Zombie"] = {"77672872857991", "77672872857991"},
+        ["(UGC) TailWag"] = {"129026910898635", "129026910898635"},
+        ["[VOTE] warming up"] = {"83573330053643", "83573330053643"},
+        ["cesus"] = {"115879733952840", "115879733952840"},
+        ["[VOTE] Float"] = {"110375749767299", "110375749767299"},
+        ["Sway"] = {"560832030", "560833564"},
+        ["Vampire"] = {"1083445855", "1083450166"},
+        ["UGC Oneleft"] = {"121217497452435", "121217497452435"},
+        ["Realistic"] = {"17172918855", "17173014241"},
+        ["AuraFarming"] = {"138665010911335", "138665010911335"},
+        ["Borock"] = {"3293641938", "3293642554"},
+        ["(UGC) Retro Zombie"] = {"90806086002292", "90806086002292"},
+        ["[VOTE] Mech Float"] = {"74447366032908", "74447366032908"},
+        ["Badware"] = {"140131631438778", "140131631438778"},
+        ["(UGC) Oh Really?"] = {"98004748982532", "98004748982532"},
+        ["Wicked \"Dancing Through Life\""] = {"92849173543269", "132238900951109"},
+        ["Unboxed By Amazon"] = {"98281136301627", "138183121662404"}
+    },
+    ["Walk"] = {
+        ["Geto"] = "85811471336028",
+        ["Patrol"] = "1151231493",
+        ["Drooling Zombie"] = "3489174223",
+        ["Adidas Community"] = "122150855457006",
+        ["Levitation"] = "616013216",
+        ["Catwalk Glam"] = "109168724482748",
+        ["Knight"] = "10921127095",
+        ["Pirate"] = "750785693",
+        ["Bold"] = "16738340646",
+        ["Sports (Adidas)"] = "18537392113",
+        ["Zombie"] = "616168032",
+        ["Astronaut"] = "891667138",
+        ["Cartoony"] = "742640026",
+        ["Ninja"] = "656121766",
+        ["Confident"] = "1070017263",
+        ["Wicked \"Dancing Through Life\""] = "73718308412641",
+        ["Unboxed By Amazon"] = "90478085024465",
+        ["Gojo"] = "95643163365384",
+        ["R15 Reanimated"] = "4211223236",
+        ["Ghost"] = "616013216",
+        ["2016 Animation (mm2)"] = "387947975",
+        ["(UGC) Zombie"] = "113603435314095",
+        ["No Boundaries (Walmart)"] = "18747074203",
+        ["Rthro"] = "10921269718",
+        ["Werewolf"] = "1083178339",
+        ["Wicked (Popular)"] = "92072849924640",
+        ["Vampire"] = "1083473930",
+        ["Popstar"] = "1212980338",
+        ["Mage"] = "707897309",
+        ["(UGC) Smooth"] = "76630051272791",
+        ["R6"] = "12518152696",
+        ["NFL"] = "110358958299415",
+        ["Bubbly"] = "910034870",
+        ["(UGC) Retro"] = "107806791584829",
+        ["(UGC) Retro Zombie"] = "140703855480494",
+        ["OldSchool"] = "10921244891",
+        ["Elder"] = "10921111375",
+        ["Stylish"] = "616146177",
+        ["Stylized Female"] = "4708193840",
+        ["Robot"] = "616095330",
+        ["Sneaky"] = "1132510133",
+        ["Superhero"] = "10921298616",
+        ["Udzal"] = "3303162967",
+        ["Toy"] = "782843345",
+        ["Default Retarget"] = "115825677624788",
+        ["Princess"] = "941028902",
+        ["Cowboy"] = "1014421541"
+    },
+    ["Run"] = {
+        ["Robot"] = "10921250460",
+        ["Patrol"] = "1150967949",
+        ["Drooling Zombie"] = "3489173414",
+        ["Adidas Community"] = "82598234841035",
+        ["Heavy Run (Udzal / Borock)"] = "3236836670",
+        ["Catwalk Glam"] = "81024476153754",
+        ["Knight"] = "10921121197",
+        ["Pirate"] = "750783738",
+        ["Bold"] = "16738337225",
+        ["Sports (Adidas)"] = "18537384940",
+        ["Zombie"] = "616163682",
+        ["Astronaut"] = "10921039308",
+        ["Cartoony"] = "10921076136",
+        ["Ninja"] = "656118852",
+        ["(UGC) Dog"] = "130072963359721",
+        ["Wicked \"Dancing Through Life\""] = "135515454877967",
+        ["Unboxed By Amazon"] = "134824450619865",
+        ["[UGC] Flipping"] = "124427738251511",
+        ["Sneaky"] = "1132494274",
+        ["R6"] = "12518152696",
+        ["[VOTE] Aura"] = "120142877225965",
+        ["Popstar"] = "1212980348",
+        ["[UGC] reset"] = "0",
+        ["Wicked (Popular)"] = "72301599441680",
+        ["[UGC] chibi"] = "85887415033585",
+        ["R15 Reanimated"] = "4211220381",
+        ["Mage"] = "10921148209",
+        ["Ghost"] = "616013216",
+        ["Rthro"] = "10921261968",
+        ["Confident"] = "1070001516",
+        ["Stylized Female"] = "4708192705",
+        ["No Boundaries (Walmart)"] = "18747070484",
+        ["Elder"] = "10921104374",
+        ["Werewolf"] = "10921336997",
+        ["[UGC] Girly"] = "128578785610052",
+        ["Stylish"] = "10921276116",
+        ["(UGC) Pride"] = "116462200642360",
+        ["NFL"] = "117333533048078",
+        ["(UGC) Soccer"] = "116881956670910",
+        ["MrToilet"] = "4417979645",
+        ["[VOTE] Float"] = "71267457613791",
+        ["Levitation"] = "616010382",
+        ["(UGC) Retro"] = "107806791584829",
+        ["(UGC) Retro Zombie"] = "140703855480494",
+        ["OldSchool"] = "10921240218",
+        ["Vampire"] = "10921320299",
+        ["furry"] = "102269417125238",
+        ["Bubbly"] = "10921057244",
+        ["fake wicked"] = "138992096476836",
+        ["2016 Animation (mm2)"] = "387947975",
+        ["[UGC] ball"] = "132499588684957",
+        ["Superhero"] = "10921291831",
+        ["Toy"] = "10921306285",
+        ["Default Retarget"] = "102294264237491",
+        ["Princess"] = "941015281",
+        ["Cowboy"] = "1014401683"
+    },
+    ["Jump"] = {
+        ["Robot"] = "616090535",
+        ["Patrol"] = "1148811837",
+        ["Adidas Community"] = "75290611992385",
+        ["Levitation"] = "616008936",
+        ["Catwalk Glam"] = "116936326516985",
+        ["Knight"] = "910016857",
+        ["Pirate"] = "750782230",
+        ["Bold"] = "16738336650",
+        ["Sports (Adidas)"] = "18537380791",
+        ["Zombie"] = "616161997",
+        ["Astronaut"] = "891627522",
+        ["Cartoony"] = "742637942",
+        ["Ninja"] = "656117878",
+        ["Confident"] = "1069984524",
+        ["Wicked \"Dancing Through Life\""] = "78508480717326",
+        ["Unboxed By Amazon"] = "121454505477205",
+        ["R6"] = "12520880485",
+        ["R15 Reanimated"] = "4211219390",
+        ["Ghost"] = "616008936",
+        ["Rthro"] = "10921263860",
+        ["No Boundaries (Walmart)"] = "18747069148",
+        ["Werewolf"] = "1083218792",
+        ["Cowboy"] = "1014394726",
+        ["UGC"] = "91788124131212",
+        ["[VOTE] Animal"] = "131203832825082",
+        ["Popstar"] = "1212954642",
+        ["Mage"] = "10921149743",
+        ["Sneaky"] = "1132489853",
+        ["Superhero"] = "10921294559",
+        ["Elder"] = "10921107367",
+        ["(UGC) Retro"] = "139390570947836",
+        ["NFL"] = "119846112151352",
+        ["OldSchool"] = "10921242013",
+        ["Stylized Female"] = "4708188025",
+        ["Stylish"] = "616139451",
+        ["Bubbly"] = "910016857",
+        ["[VOTE] Float"] = "75611679208549",
+        ["[VOTE] Aura"] = "93382302369459",
+        ["Vampire"] = "1083455352",
+        ["Wicked (Popular)"] = "104325245285198",
+        ["Toy"] = "10921308158",
+        ["Default Retarget"] = "117150377950987",
+        ["Princess"] = "941008832",
+        ["[UGC] happy"] = "72388373557525"
+    },
+    ["Fall"] = {
+        ["Robot"] = "616087089",
+        ["Patrol"] = "1148863382",
+        ["Adidas Community"] = "98600215928904",
+        ["Levitation"] = "616005863",
+        ["Catwalk Glam"] = "92294537340807",
+        ["Knight"] = "10921122579",
+        ["Pirate"] = "750780242",
+        ["Bold"] = "16738333171",
+        ["Sports (Adidas)"] = "18537367238",
+        ["Zombie"] = "616157476",
+        ["Astronaut"] = "891617961",
+        ["Cartoony"] = "742637151",
+        ["Ninja"] = "656115606",
+        ["Confident"] = "1069973677",
+        ["Wicked \"Dancing Through Life\""] = "78147885297412",
+        ["Unboxed By Amazon"] = "94788218468396",
+        ["R6"] = "12520972571",
+        ["[UGC] skydiving"] = "102674302534126",
+        ["R15 Reanimated"] = "4211216152",
+        ["Rthro"] = "10921262864",
+        ["No Boundaries (Walmart)"] = "18747062535",
+        ["Werewolf"] = "1083189019",
+        ["[VOTE] TPose"] = "139027266704971",
+        ["Mage"] = "707829716",
+        ["[VOTE] Animal"] = "77069224396280",
+        ["Wicked (Popular)"] = "121152442762481",
+        ["Popstar"] = "1212900995",
+        ["NFL"] = "129773241321032",
+        ["OldSchool"] = "10921241244",
+        ["Sneaky"] = "1132469004",
+        ["Elder"] = "10921105765",
+        ["Bubbly"] = "910001910",
+        ["Stylish"] = "616134815",
+        ["Stylized Female"] = "4708186162",
+        ["Vampire"] = "1083443587",
+        ["Superhero"] = "10921293373",
+        ["Toy"] = "782846423",
+        ["Default Retarget"] = "110205622518029",
+        ["Princess"] = "941000007",
+        ["Cowboy"] = "1014384571"
+    },
+    ["SwimIdle"] = {
+        ["Sneaky"] = "1132506407",
+        ["SuperHero"] = "10921297391",
+        ["Adidas Community"] = "109346520324160",
+        ["Levitation"] = "10921139478",
+        ["Catwalk Glam"] = "98854111361360",
+        ["Knight"] = "10921125935",
+        ["Pirate"] = "750785176",
+        ["Bold"] = "16738339817",
+        ["Sports (Adidas)"] = "18537387180",
+        ["Stylized"] = "4708190607",
+        ["Astronaut"] = "891663592",
+        ["Cartoony"] = "10921079380",
+        ["Wicked (Popular)"] = "113199415118199",
+        ["Mage"] = "707894699",
+        ["Wicked \"Dancing Through Life\""] = "129183123083281",
+        ["Unboxed By Amazon"] = "129126268464847",
+        ["R6"] = "12518152696",
+        ["Rthro"] = "10921265698",
+        ["CowBoy"] = "1014411816",
+        ["No Boundaries (Walmart)"] = "18747071682",
+        ["Werewolf"] = "10921341319",
+        ["NFL"] = "79090109939093",
+        ["OldSchool"] = "10921244018",
+        ["Robot"] = "10921253767",
+        ["Elder"] = "10921110146",
+        ["Bubbly"] = "910030921",
+        ["Patrol"] = "1151221899",
+        ["Vampire"] = "10921325443",
+        ["Popstar"] = "1212998578",
+        ["Ninja"] = "656118341",
+        ["Toy"] = "10921310341",
+        ["Confident"] = "1070012133",
+        ["Princess"] = "941025398",
+        ["Stylish"] = "10921281964"
+    },
+    ["Swim"] = {
+        ["Sneaky"] = "1132500520",
+        ["Patrol"] = "1151204998",
+        ["Adidas Community"] = "133308483266208",
+        ["Levitation"] = "10921138209",
+        ["Catwalk Glam"] = "134591743181628",
+        ["Knight"] = "10921125160",
+        ["Pirate"] = "750784579",
+        ["Bold"] = "16738339158",
+        ["Sports (Adidas)"] = "18537389531",
+        ["Zombie"] = "616165109",
+        ["Astronaut"] = "891663592",
+        ["Cartoony"] = "10921079380",
+        ["Wicked (Popular)"] = "99384245425157",
+        ["Mage"] = "707876443",
+        ["PopStar"] = "1212998578",
+        ["Unboxed By Amazon"] = "105962919001086",
+        ["R6"] = "12518152696",
+        ["[VOTE] Boat"] = "85689117221382",
+        ["Rthro"] = "10921264784",
+        ["CowBoy"] = "1014406523",
+        ["No Boundaries (Walmart)"] = "18747073181",
+        ["Werewolf"] = "10921340419",
+        ["NFL"] = "132697394189921",
+        ["OldSchool"] = "10921243048",
+        ["Wicked \"Dancing Through Life\""] = "110657013921774",
+        ["Elder"] = "10921108971",
+        ["Bubbly"] = "910028158",
+        ["Robot"] = "10921253142",
+        ["[VOTE] Aura"] = "80645586378736",
+        ["Vampire"] = "10921324408",
+        ["Stylish"] = "10921281000",
+        ["Toy"] = "10921309319",
+        ["SuperHero"] = "10921295495",
+        ["Princess"] = "941018893",
+        ["Confident"] = "1070009914"
+    },
+    ["Climb"] = {
+        ["Robot"] = "616086039",
+        ["Patrol"] = "1148811837",
+        ["Adidas Community"] = "88763136693023",
+        ["Levitation"] = "10921132092",
+        ["Catwalk Glam"] = "119377220967554",
+        ["Knight"] = "10921125160",
+        ["[VOTE] Animal"] = "124810859712282",
+        ["Bold"] = "16738332169",
+        ["Sports (Adidas)"] = "18537363391",
+        ["Zombie"] = "616156119",
+        ["Astronaut"] = "10921032124",
+        ["Cartoony"] = "742636889",
+        ["Ninja"] = "656114359",
+        ["Confident"] = "1069946257",
+        ["Wicked \"Dancing Through Life\""] = "129447497744818",
+        ["Unboxed By Amazon"] = "121145883950231",
+        ["R6"] = "12520982150",
+        ["Ghost"] = "616003713",
+        ["Rthro"] = "10921257536",
+        ["CowBoy"] = "1014380606",
+        ["No Boundaries (Walmart)"] = "18747060903",
+        ["Mage"] = "707826056",
+        ["[VOTE] sticky"] = "77520617871799",
+        ["Reanimated R15"] = "4211214992",
+        ["Popstar"] = "1213044953",
+        ["(UGC) Retro"] = "121075390792786",
+        ["NFL"] = "134630013742019",
+        ["OldSchool"] = "10921229866",
+        ["Sneaky"] = "1132461372",
+        ["Elder"] = "845392038",
+        ["Stylized Female"] = "4708184253",
+        ["Stylish"] = "10921271391",
+        ["SuperHero"] = "10921286911",
+        ["WereWolf"] = "10921329322",
+        ["Vampire"] = "1083439238",
+        ["Toy"] = "10921300839",
+        ["Wicked (Popular)"] = "131326830509784",
+        ["Princess"] = "940996062",
+        ["[VOTE] Rope"] = "134977367563514"
+    }
+}
+
+
+local Animations
+if isfile("GreyLikesToSmellUrFeet.json") then
+    local data = readfile("GreyLikesToSmellUrFeet.json")
+    Animations = HttpService:JSONDecode(data)
+    Notify("Loading..", "Animations from GreyLikesToSmellUrFeet.json", 3)
+else
+    writefile("GreyLikesToSmellUrFeet.json", HttpService:JSONEncode(OriginalAnimations))
+    Animations = OriginalAnimations
+    Notify("Saved", "Original animations to GreyLikesToSmellUrFeet.json", 3)
+end
+
+
+local managerFrame = Instance.new("Frame")
+managerFrame.Name = "AnimationManager"
+managerFrame.Size = getScaledSize(0.3, 0.4) 
+managerFrame.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+managerFrame.BackgroundTransparency = 0.2
+managerFrame.BorderSizePixel = 2
+managerFrame.BorderColor3 = Color3.new(0, 0, 0)
+managerFrame.Parent = screenGui
+
+local managerTitle = Instance.new("TextLabel")
+managerTitle.Name = "ManagerTitle"
+managerTitle.Text = "Animation Manager"
+managerTitle.Font = Enum.Font.SourceSansBold
+managerTitle.TextScaled = true
+managerTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+managerTitle.BackgroundTransparency = 1
+managerTitle.Size = UDim2.new(1, 0, 0.1, 0)
+managerTitle.Position = UDim2.new(0, 0, 0, 0)
+managerTitle.Parent = managerFrame
+
+
+local tabFrame = Instance.new("Frame")
+tabFrame.Size = UDim2.new(1, 0, 0.1, 0)
+tabFrame.Position = UDim2.new(0, 0, 0.1, 0)
+tabFrame.BackgroundTransparency = 1
+tabFrame.Parent = managerFrame
+
+local addTabButton = Instance.new("TextButton")
+addTabButton.Text = "Add Anim"
+addTabButton.Font = Enum.Font.SourceSansBold
+addTabButton.TextScaled = true
+addTabButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+addTabButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+addTabButton.Size = UDim2.new(0.5, 0, 1, 0)
+addTabButton.Position = UDim2.new(0, 0, 0, 0)
+addTabButton.Parent = tabFrame
+
+local removeTabButton = Instance.new("TextButton")
+removeTabButton.Text = "Remove Anim"
+removeTabButton.Font = Enum.Font.SourceSansBold
+removeTabButton.TextScaled = true
+removeTabButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+removeTabButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+removeTabButton.Size = UDim2.new(0.5, 0, 1, 0)
+removeTabButton.Position = UDim2.new(0.5, 0, 0, 0)
+removeTabButton.Parent = tabFrame
+
+local contentFrame = Instance.new("Frame")
+contentFrame.Size = UDim2.new(1, 0, 0.8, 0)
+contentFrame.Position = UDim2.new(0, 0, 0.2, 0)
+contentFrame.BackgroundTransparency = 1
+contentFrame.Parent = managerFrame
+
+
+local addContent = Instance.new("Frame")
+addContent.Size = UDim2.new(1, 0, 1, 0)
+addContent.BackgroundTransparency = 1
+addContent.Visible = true
+addContent.Parent = contentFrame
+
+local typeToggleButton = Instance.new("TextButton")
+typeToggleButton.Name = "TypeToggle"
+typeToggleButton.Text = "Idle"
+typeToggleButton.Font = Enum.Font.SourceSansBold
+typeToggleButton.TextScaled = true
+typeToggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+typeToggleButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+typeToggleButton.Size = UDim2.new(0.9, 0, 0.14, 0)
+typeToggleButton.Position = UDim2.new(0.05, 0, 0.05, 0)
+typeToggleButton.Parent = addContent
+
+local nameTextBox = Instance.new("TextBox")
+nameTextBox.Name = "NameTextBox"
+nameTextBox.Text = ""
+nameTextBox.PlaceholderText = "Name"
+nameTextBox.Font = Enum.Font.SourceSans
+nameTextBox.TextScaled = true
+nameTextBox.TextColor3 = Color3.fromRGB(200, 200, 200)
+nameTextBox.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+nameTextBox.BorderSizePixel = 0
+nameTextBox.Size = UDim2.new(0.9, 0, 0.18, 0)
+nameTextBox.Position = UDim2.new(0.05, 0, 0.22, 0)
+nameTextBox.Parent = addContent
+
+local animIdTextBox1 = Instance.new("TextBox")
+animIdTextBox1.Name = "AnimIdTextBox1"
+animIdTextBox1.Text = ""
+animIdTextBox1.PlaceholderText = "AnimID 1"
+animIdTextBox1.Font = Enum.Font.SourceSans
+animIdTextBox1.TextScaled = true
+animIdTextBox1.TextColor3 = Color3.fromRGB(200, 200, 200)
+animIdTextBox1.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+animIdTextBox1.BorderSizePixel = 0
+animIdTextBox1.Size = UDim2.new(0.9, 0, 0.18, 0)
+animIdTextBox1.Position = UDim2.new(0.05, 0, 0.44, 0)
+animIdTextBox1.Parent = addContent
+
+local animIdTextBox2 = Instance.new("TextBox")
+animIdTextBox2.Name = "AnimIdTextBox2"
+animIdTextBox2.Text = ""
+animIdTextBox2.PlaceholderText = "AnimID 2 (Idle only)"
+animIdTextBox2.Font = Enum.Font.SourceSans
+animIdTextBox2.TextScaled = true
+animIdTextBox2.TextColor3 = Color3.fromRGB(200, 200, 200)
+animIdTextBox2.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+animIdTextBox2.BorderSizePixel = 0
+animIdTextBox2.Size = UDim2.new(0.9, 0, 0.18, 0)
+animIdTextBox2.Position = UDim2.new(0.05, 0, 0.66, 0)
+animIdTextBox2.Visible = true
+animIdTextBox2.Parent = addContent
+
+local animationTypes = {"Idle", "Walk", "Run", "Jump", "Fall", "Swim", "SwimIdle", "Climb"}
+local currentTypeIndex = 1
+
+
+typeToggleButton.MouseButton1Click:Connect(function()
+    currentTypeIndex = currentTypeIndex % #animationTypes + 1
+    typeToggleButton.Text = animationTypes[currentTypeIndex]
+    if animationTypes[currentTypeIndex] == "Idle" then
+        animIdTextBox2.Visible = true
+    else
+        animIdTextBox2.Visible = false
+    end
+end)
+
+local removeContent = Instance.new("Frame")
+removeContent.Size = UDim2.new(1, 0, 1, 0)
+removeContent.BackgroundTransparency = 1
+removeContent.Visible = false
+removeContent.Parent = contentFrame
+
+local removeSearchBox = Instance.new("TextBox")
+removeSearchBox.Name = "RemoveSearch"
+removeSearchBox.Text = ""
+removeSearchBox.PlaceholderText = "Search animations to remove..."
+removeSearchBox.Font = Enum.Font.SourceSans
+removeSearchBox.TextScaled = true
+removeSearchBox.TextColor3 = Color3.fromRGB(200,200,200)
+removeSearchBox.BackgroundColor3 = Color3.fromRGB(30,30,30)
+removeSearchBox.BorderSizePixel = 0
+removeSearchBox.Size = UDim2.new(0.9,0,0.12,0)
+removeSearchBox.Position = UDim2.new(0.05,0,0,0)
+removeSearchBox.Parent = removeContent
+
+local removeScrollFrame = Instance.new("ScrollingFrame")
+removeScrollFrame.Size = UDim2.new(0.9, 0, 0.76, 0)
+removeScrollFrame.Position = UDim2.new(0.05, 0, 0.14, 0)
+removeScrollFrame.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+removeScrollFrame.BorderSizePixel = 0
+removeScrollFrame.ScrollBarThickness = 5
+removeScrollFrame.ScrollingDirection = Enum.ScrollingDirection.Y
+removeScrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+removeScrollFrame.Parent = removeContent
+
+local removeButtons = {}
+local URADOPTED = nil
+local HUHGO = nil
+
+local function FIVEHUNDREDCIGARETTES(filter)
+    filter = filter or ""
+    
+    for _, btn in ipairs(removeButtons) do
+        if btn and btn.Parent then btn:Destroy() end
+    end
+    removeButtons = {}
+    local yPos = 0
+    local typeOrder = {"Idle", "Walk", "Run", "Jump", "Fall", "Swim", "SwimIdle", "Climb"}
+
+for _, animType in ipairs(typeOrder) do
+    local anims = Animations[animType]
+    if anims then
+        for name, _ in pairs(anims) do
+            local combined = name .. " (" .. animType .. ")"
+            if filter == "" or combined:lower():find(filter:lower()) then
+                local button = Instance.new("TextButton")
+                button.Text = combined
+                button.Font = Enum.Font.SourceSansBold
+                button.TextScaled = true
+                button.TextColor3 = Color3.fromRGB(255, 255, 255)
+                button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+                button.Size = UDim2.new(1, 0, 0, 40)
+                button.Position = UDim2.new(0, 0, 0, yPos)
+                button.Parent = removeScrollFrame
+
+                button.MouseButton1Click:Connect(function()
+                    if URADOPTED and URADOPTED.type == animType and URADOPTED.name == name then
+                        URADOPTED = nil
+                        if HUHGO then
+                            HUHGO.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+                            HUHGO = nil
+                        end
+                    else
+                        if HUHGO then HUHGO.BackgroundColor3 = Color3.fromRGB(60, 60, 60) end
+                        URADOPTED = {type = animType, name = name}
+                        HUHGO = button
+                        button.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+                    end
+                end)
+
+                table.insert(removeButtons, button)
+                yPos += 45
+            end
+        end
+    end
+end
+    removeScrollFrame.CanvasSize = UDim2.new(0, 0, 0, yPos)
+end
+
+
+
+
+
+FIVEHUNDREDCIGARETTES()
+
+
+local actionButton = Instance.new("TextButton")
+actionButton.Text = "Create Anim"
+actionButton.Font = Enum.Font.SourceSansBold
+actionButton.TextScaled = true
+actionButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+actionButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+actionButton.Size = UDim2.new(0.9, 0, 0.1, 0)
+actionButton.Position = UDim2.new(0.05, 0, 0.9, 0)
+actionButton.Parent = managerFrame
+
+addTabButton.MouseButton1Click:Connect(function()
+    addContent.Visible = true
+    removeContent.Visible = false
+    addTabButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    removeTabButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    actionButton.Text = "Create Anim"
+end)
+
+removeTabButton.MouseButton1Click:Connect(function()
+    addContent.Visible = false
+    removeContent.Visible = true
+    addTabButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    removeTabButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    actionButton.Text = "Remove Anim"
+    FIVEHUNDREDCIGARETTES(removeSearchBox.Text)
+end)
+
+removeSearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+    FIVEHUNDREDCIGARETTES(removeSearchBox.Text)
+end)
+
+
+local function REFREHSTHEMAINBUTTONS()
+    for _, btn in ipairs(buttons) do
+        if btn and btn.Parent then btn:Destroy() end
+    end
+    buttons = {}
+    createdSet = {}
+
+    local function addAnimButton(name, animType, id)
+    if string.find(name, "%[VOTE%]") and game.PlaceId ~= 7041939546 then
+        return
+    end
+
+    local buttonText = name .. " - " .. animType
+    createTheButton(buttonText, function()
+        pcall(function()
+            setAnimation(animType, id)
+            Notify(animType, name, 1)
+        end)
+    end)
+end
+
+    -- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS [ iterate through Animations table and create buttons (ensures one per entry)
+    local typeOrder = {"Idle", "Walk", "Run", "Jump", "Fall", "Swim", "SwimIdle", "Climb"}
+
+local RunService = game:GetService("RunService")
+
+
+    local count = 0
+    for _, animType in ipairs(typeOrder) do
+        local anims = Animations[animType]
+        if anims then
+            for name, ids in pairs(anims) do
+                addAnimButton(name, animType, ids)
+                count += 1
+                if count >= 10 then
+                    count = 0
+                    RunService.RenderStepped:Wait()
+                end
+            end
+        end
+    end
+
+end
+
+-- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS [ initial population of main buttons
+REFREHSTHEMAINBUTTONS()
+
+-- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS [ Action button behavior
+actionButton.MouseButton1Click:Connect(function()
+    if addContent.Visible then
+        local name = nameTextBox.Text
+        function GetReal(id)
+    local ok, obj = pcall(function()
+        return game:GetObjects("rbxassetid://"..tostring(id))
+    end)
+    if ok and obj and #obj > 0 then
+        local anim = obj[1]
+        if anim:IsA("Animation") and anim.AnimationId ~= "" then
+            return tonumber(anim.AnimationId:match("%d+")) or id
+        end
+    end
+    return id
+end
+
+        local animId1 = GetReal(animIdTextBox1.Text)
+        local animId2 = GetReal(
+    (animIdTextBox2.Text ~= "" and animIdTextBox2.Text) 
+    or (animIdTextBox1.Text ~= "" and animIdTextBox1.Text) 
+    or 0
+)
+        local animType = animationTypes[currentTypeIndex]
+        if name ~= "" and animIdTextBox1.Text ~= "" then
+    if animType == "Idle" then
+        if animIdTextBox2.Text == "" then
+            Notify("Error", "For Idle, provide both AnimIDs", 3)
+            return
+        end
+        Animations[animType] = Animations[animType] or {}
+        Animations[animType][name] = {animId1, animId2}
+    else
+        Animations[animType] = Animations[animType] or {}
+        Animations[animType][name] = animId1
+    end
+    writefile("GreyLikesToSmellUrFeet.json", HttpService:JSONEncode(Animations))
+    Notify("Added", name .. " to " .. animType, 3)
+    nameTextBox.Text = ""
+    animIdTextBox1.Text = ""
+    animIdTextBox2.Text = ""
+    REFREHSTHEMAINBUTTONS()
+else
+    Notify("Error", "Fill all fields", 3)
+end
+    elseif removeContent.Visible then
+        if URADOPTED then
+            Animations[URADOPTED.type][URADOPTED.name] = nil
+            writefile("GreyLikesToSmellUrFeet.json", HttpService:JSONEncode(Animations))
+            Notify("Removed", URADOPTED.name .. " from " .. URADOPTED.type, 3)
+            URADOPTED = nil
+            if HUHGO then
+                HUHGO.BackgroundColor3 = Color3.fromRGB(60,60,60)
+                HUHGO = nil
+            end
+            FIVEHUNDREDCIGARETTES(removeSearchBox.Text)
+            REFREHSTHEMAINBUTTONS()
+        else
+            Notify("Error", "Select an animation to remove", 3)
+        end
+    end
+end)
+
+
+local managerTweenInfo = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local function USELESSASfun()
+    local targetXScale = frame.Position.X.Scale
+    local targetXOffset = frame.Position.X.Offset + frame.Size.X.Offset + 10
+    local targetYScale = frame.Position.Y.Scale
+    local targetYOffset = frame.Position.Y.Offset
+    managerFrame.Position = UDim2.new(targetXScale, targetXOffset, targetYScale, targetYOffset)
+end
+
+local function tweenManagerToAdjacent()
+    local targetPos = UDim2.new(frame.Position.X.Scale, frame.Position.X.Offset + frame.Size.X.Offset + 10, frame.Position.Y.Scale, frame.Position.Y.Offset)
+    local tween = TweenService:Create(managerFrame, managerTweenInfo, {Position = targetPos})
+    tween:Play()
+end
+
+local RunService = game:GetService("RunService")
+
+local function updateManagerPosition()
+    local targetPos = UDim2.new(frame.Position.X.Scale, frame.Position.X.Offset + frame.Size.X.Offset + 10, frame.Position.Y.Scale, frame.Position.Y.Offset)
+    
+    
+    managerFrame:SetAttribute("TargetPosition", targetPos)
+end
+
+
+local function lerpPosition()
+    local targetPos = managerFrame:GetAttribute("TargetPosition")
+    if targetPos then
+        local currentPos = managerFrame.Position
+        local lerpSpeed = 0.1 -- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS [ Adjust this value (0-1) for faster/slower lerping
+        
+        
+
+        local newXScale = currentPos.X.Scale + (targetPos.X.Scale - currentPos.X.Scale) * lerpSpeed
+        local newXOffset = currentPos.X.Offset + (targetPos.X.Offset - currentPos.X.Offset) * lerpSpeed
+        local newYScale = currentPos.Y.Scale + (targetPos.Y.Scale - currentPos.Y.Scale) * lerpSpeed
+        local newYOffset = currentPos.Y.Offset + (targetPos.Y.Offset - currentPos.Y.Offset) * lerpSpeed
+        
+        managerFrame.Position = UDim2.new(newXScale, newXOffset, newYScale, newYOffset)
+    end
+end
+
+
+frame:GetPropertyChangedSignal("Position"):Connect(updateManagerPosition)
+frame:GetPropertyChangedSignal("Size"):Connect(updateManagerPosition)
+
+
+RunService.Heartbeat:Connect(lerpPosition)
+
+
+updateManagerPosition()
+
+
+local normalSize = getScaledSize(0.3, 0.4)
+local normalPosition = UDim2.new(0.5, -normalSize.X.Offset / 2, 0.5, -normalSize.Y.Offset / 2)
+local smallerSize = getScaledSize(0.15, 0.2)
+local smallerPosition = UDim2.new(0.5, -smallerSize.X.Offset / 2, 0.5, -smallerSize.Y.Offset / 2)
+local isSmall = false
+local clickCount = 0
+local doubleClickTweenInfo = TweenInfo.new(0.18, Enum.EasingStyle.Bounce, Enum.EasingDirection.Out)
+
+local function handleDoubleClick()
+    if isSmall then
+        
+        frame.Size = normalSize
+        frame.Position = normalPosition
+        scrollFrame.Visible = true
+        searchBar.Visible = true
+        baltLabel.Size = labelSize
+        
+        managerFrame.Visible = true
+        USELESSASfun()
+    else
+        
+        frame.Size = smallerSize
+        frame.Position = smallerPosition
+        scrollFrame.Visible = false
+        searchBar.Visible = false
+        baltLabel.Size = UDim2.new(1, 0, 1, 0)
+        
+        managerFrame.Visible = false
+    end
+    isSmall = not isSmall
+end
+
+frame.MouseButton1Click:Connect(function()
+    clickCount += 1
+    if clickCount == 1 then
+        task.delay(0.45, function()
+            clickCount = 0
+        end)
+    elseif clickCount == 2 then
+        handleDoubleClick()
+        clickCount = 0
+    end
+end)
+
+
+USELESSASfun()
+
+
+
+local function StopAnim()
+    local speaker = Players.LocalPlayer
+    local Char = speaker.Character or speaker.CharacterAdded:Wait()
+    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
+    if Hum then
+        for _, track in ipairs(Hum:GetPlayingAnimationTracks()) do
+            track:Stop(0)
+        end
+    end
+end
+
+local function refresh()
+    local player = game.Players.LocalPlayer
+    local character = player.Character or player.CharacterAdded:wait(0.1)
+    local humanoid = character:WaitForChild("Humanoid")
+    humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+end
+
+local function refreshswim()
+    local player = game.Players.LocalPlayer
+    local character = player.Character or player.CharacterAdded:wait(0.1)
+    local humanoid = character:WaitForChild("Humanoid")
+    humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+    task.wait(0.1)
+    humanoid:ChangeState(Enum.HumanoidStateType.Swimming)
+end
+
+local function refreshclimb()
+    local player = game.Players.LocalPlayer
+    local character = player.Character or player.CharacterAdded:wait(0.1)
+    local humanoid = character:WaitForChild("Humanoid")
+    humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+    task.wait(0.1)
+    humanoid:ChangeState(Enum.HumanoidStateType.Climbing)
+end
+
+local function ResetIdle()
+    local speaker = Players.LocalPlayer
+    local Char = speaker.Character
+    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
+    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
+    pcall(function()
+        local Animate = Char.Animate
+        Animate.idle.Animation1.AnimationId = "http://www.roblox.com/asset/?id=0"
+        Animate.idle.Animation2.AnimationId = "http://www.roblox.com/asset/?id=0"
+    end)
+end
+
+local function ResetWalk()
+    local speaker = Players.LocalPlayer
+    local Char = speaker.Character
+    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
+    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
+    pcall(function()
+        local Animate = Char.Animate
+        Animate.walk.WalkAnim.AnimationId = "http://www.roblox.com/asset/?id=0"
+    end)
+end
+
+local function ResetRun()
+    local speaker = Players.LocalPlayer
+    local Char = speaker.Character
+    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
+    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
+    pcall(function()
+        local Animate = Char.Animate
+        Animate.run.RunAnim.AnimationId = "http://www.roblox.com/asset/?id=0"
+    end)
+end
+
+local function ResetJump()
+    local speaker = Players.LocalPlayer
+    local Char = speaker.Character
+    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
+    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
+    pcall(function()
+        local Animate = Char.Animate
+        Animate.jump.JumpAnim.AnimationId = "http://www.roblox.com/asset/?id=0"
+    end)
+end
+
+local function ResetFall()
+    local speaker = Players.LocalPlayer
+    local Char = speaker.Character
+    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
+    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
+    pcall(function()
+        local Animate = Char.Animate
+        Animate.fall.FallAnim.AnimationId = "http://www.roblox.com/asset/?id=0"
+    end)
+end
+
+local function ResetSwim()
+    local speaker = Players.LocalPlayer
+    local Char = speaker.Character
+    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
+    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
+    pcall(function()
+        local Animate = Char.Animate
+        if Animate.swim then Animate.swim.Swim.AnimationId = "http://www.roblox.com/asset/?id=0" end
+    end)
+end
+
+local function ResetSwimIdle()
+    local speaker = Players.LocalPlayer
+    local Char = speaker.Character
+    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
+    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
+    pcall(function()
+        local Animate = Char.Animate
+        if Animate.swimidle then Animate.swimidle.SwimIdle.AnimationId = "http://www.roblox.com/asset/?id=0" end
+    end)
+end
+
+local function ResetClimb()
+    local speaker = Players.LocalPlayer
+    local Char = speaker.Character
+    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
+    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
+    pcall(function()
+        local Animate = Char.Animate
+        Animate.climb.ClimbAnim.AnimationId = "http://www.roblox.com/asset/?id=0"
+    end)
+end
+
+
+local function freeze()
+    local player = cloneref(game:GetService("Players")).LocalPlayer
+    local character = player.Character or player.CharacterAdded:Wait()
+    local humanoid = character:WaitForChild("Humanoid")
+    humanoid.PlatformStand = true
+    if player and player.Character then
+        task.spawn(function()
+            for i, part in ipairs(player.Character:GetDescendants()) do
+                if part:IsA("BasePart") and not part.Anchored then
+                    part.Anchored = true
+                end
+            end
+        end)
+    end
+end
+local function unfreeze()
+    local player = cloneref(game:GetService("Players")).LocalPlayer
+    local character = player.Character or player.CharacterAdded:Wait()
+    local humanoid = character:WaitForChild("Humanoid")
+    humanoid.PlatformStand = false
+    if player and player.Character then
+        task.spawn(function()
+            for i, part in ipairs(player.Character:GetDescendants()) do
+                if part:IsA("BasePart") and part.Anchored then
+                    part.Anchored = false
+                end
+            end
+        end)
+    end
+end
+
+local function saveLastAnimations(lasyAnimations)
+    local data = HttpService:JSONEncode(lastAnimations)
+    pcall(function() writefile(CONFIG_FILE, data) end)
+end
+
+ 
+ 
+ 
+ -- DOWN HERE LOL
+
+function setAnimation(animationType, animationId)
+
+
+    if type(animationId) ~= "table" and type(animationId) ~= "string" then return end
+    local player = Players.LocalPlayer
+    if not player.Character then return end
+    local Char = player.Character
+    local Animate = Char:FindFirstChild("Animate")
+    if not Animate then return end
+
+    freeze()
+    wait(0.1)
+
+    local success, err = pcall(function()
+        if animationType == "Idle" then
+            lastAnimations.Idle = animationId
+            ResetIdle()
+            Animate.idle.Animation1.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId[1]
+            Animate.idle.Animation2.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId[2]
+            refresh()
+        elseif animationType == "Walk" then
+            lastAnimations.Walk = animationId
+            ResetWalk()
+            Animate.walk.WalkAnim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
+            refresh()
+        elseif animationType == "Run" then
+            lastAnimations.Run = animationId
+            ResetRun()
+            Animate.run.RunAnim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
+            refresh()
+        elseif animationType == "Jump" then
+            lastAnimations.Jump = animationId
+            ResetJump()
+            Animate.jump.JumpAnim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
+            refresh()
+        elseif animationType == "Fall" then
+            lastAnimations.Fall = animationId
+            ResetFall()
+            Animate.fall.FallAnim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
+            refresh()
+        elseif animationType == "Swim" and Animate:FindFirstChild("swim") then
+            lastAnimations.Swim = animationId
+            ResetSwim()
+            Animate.swim.Swim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
+            refreshswim()
+        elseif animationType == "SwimIdle" and Animate:FindFirstChild("swimidle") then
+            lastAnimations.SwimIdle = animationId
+            ResetSwimIdle()
+            Animate.swimidle.SwimIdle.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
+            refreshswim()
+        elseif animationType == "Climb" then
+            lastAnimations.Climb = animationId
+            ResetClimb()
+            Animate.climb.ClimbAnim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
+            refreshclimb()
+        end
+        saveLastAnimations(lastAnimations)
+    end)
+
+    if not success then
+        warn("Failed to set animation:", err)
+    end
+
+    wait(0.1)
+    unfreeze() -- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS 
+end
+
+-- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS 
+local function PlayEmote(animationId)
+    StopAnim()
+    local player = Players.LocalPlayer
+    local character = player.Character or player.CharacterAdded:wait(0.1)
+    local humanoid = character:WaitForChild("Humanoid")
+    local animation = Instance.new("Animation")
+    animation.AnimationId = "rbxassetid://" .. animationId
+    local animationTrack = humanoid:LoadAnimation(animation)
+    animationTrack:Play()
+    local function onMoved()
+        local moveDirection = humanoid.MoveDirection
+        if moveDirection.Magnitude > 0 then
+            animationTrack:Stop()
+        end
+    end
+    local checkMovement
+    checkMovement = game:GetService("RunService").RenderStepped:Connect(onMoved)
+end
+
+
+
+local function Buy(gamePassID)
+    local MarketplaceService = game:GetService("MarketplaceService")
+    local success, _ = pcall(function()
+        MarketplaceService:PromptGamePassPurchase(game:GetService("Players").LocalPlayer, gamePassID)
+    end)
+    if not success then
+        setclipboard("https://www.roblox.com/game-pass/" .. gamePassID)
+        Notify("Copied", "Gamepass Link", 5)
+    end
+end
+
+local function AddEmote(name, id)
+    
+    createTheButton(name .. " - Emote", function() PlayEmote(id) end)
+end
+
+local function AddDonate(Price, Id)
+    createTheButton("Donate " .. Price .. " Robux", function() Buy(Id) end)
+end
+
+
+
+AddDonate(20, 1131371530)
+AddDonate(200, 1131065702)
+AddDonate(183, 1129915318)
+AddDonate(2000, 1128299749)
+AddEmote("Dance 1", 12521009666)
+AddEmote("Dance 2", 12521169800)
+AddEmote("Dance 3", 12521178362)
+AddEmote("Cheer", 12521021991)
+AddEmote("Laugh", 12521018724)
+AddEmote("Point", 12521007694)
+AddEmote("Wave", 12521004586)
+
+
+-- Add this near the top where you load animations
+local fileAnimations = {} -- Store the original file content for comparison
+
+-- Modify the animation loading section
+if isfile("GreyLikesToSmellUrFeet.json") then
+    local data = readfile("GreyLikesToSmellUrFeet.json")
+    fileAnimations = HttpService:JSONDecode(data) -- Store for comparison
+    Animations = HttpService:JSONDecode(data) -- Use for current operations
+    Notify("Loaded", "Animations from GreyLikesToSmellUrFeet.json", 3)
+else
+    writefile("GreyLikesToSmellUrFeet.json", HttpService:JSONEncode(OriginalAnimations))
+    fileAnimations = HttpService:JSONDecode(HttpService:JSONEncode(OriginalAnimations)) -- Copy
+    Animations = OriginalAnimations
+    Notify("Saved", "Original animations to GreyLikesToSmellUrFeet.json", 3)
+end
+
+-- Update the LoadAndUpdateAnimations function:
+local function LoadAndUpdateAnimations()
+    local onlineAnimations = {}
+    
+    -- Fetch online animations
+    local function fetchOnlineAnimations()
+        local success, result = pcall(function()
+            return game:HttpGet("https://raw.githubusercontent.com/Gazer-Ha/Gaze-stuff/refs/heads/main/Gaze%20Anim%20Database")
+        end)
+        
+        if success and result then
+            local func, err = loadstring(result)
+            if func then
+                local ok, data = pcall(func)
+                if ok and type(data) == "table" then
+                    return data
+                end
+            end
+        end
+        return nil
+    end
+    
+    onlineAnimations = fetchOnlineAnimations()
+    
+    if not onlineAnimations then
+        Notify("Database", "Failed to load online animations", 3)
+        return
+    end
+    
+    local newAnimationsFound = 0
+    local updatedAnimations = 0
+    local hadChanges = false
+    
+    -- Helper function to compare animation data
+    local function compareAnimData(a, b)
+        if type(a) ~= type(b) then
+            return false
+        end
+        if type(a) == "table" then
+            if #a ~= #b then return false end
+            for i = 1, #a do
+                if tostring(a[i]) ~= tostring(b[i]) then
+                    return false
+                end
+            end
+            return true
+        else
+            return tostring(a) == tostring(b)
+        end
+    end
+    
+    -- Compare online animations with what's in the FILE (not in-memory)
+    for animType, typeAnims in pairs(onlineAnimations) do
+        local fileTypeAnims = fileAnimations[animType] or {}
+        
+        for animName, animData in pairs(typeAnims) do
+            local fileData = fileTypeAnims[animName]
+            
+            if not fileData then
+                -- New animation not in the file
+                newAnimationsFound = newAnimationsFound + 1
+                hadChanges = true
+                -- Add to both in-memory and update fileAnimations
+                Animations[animType] = Animations[animType] or {}
+                Animations[animType][animName] = animData
+                
+                fileAnimations[animType] = fileAnimations[animType] or {}
+                fileAnimations[animType][animName] = animData
+                
+                Notify("New", animName .. " (" .. animType .. ")", 2)
+            elseif not compareAnimData(animData, fileData) then
+                -- Animation exists but is different in the online version
+                updatedAnimations = updatedAnimations + 1
+                hadChanges = true
+                -- Update both in-memory and fileAnimations
+                Animations[animType][animName] = animData
+                fileAnimations[animType][animName] = animData
+                
+                Notify("Updated", animName .. " (" .. animType .. ")", 2)
+            end
+        end
+    end
+    
+    -- Only save and refresh if there were actual changes
+    if hadChanges then
+        -- Save the updated animations to file
+        writefile("GreyLikesToSmellUrFeet.json", HttpService:JSONEncode(Animations))
+        -- Also update fileAnimations to match
+        local newFileData = readfile("GreyLikesToSmellUrFeet.json")
+        fileAnimations = HttpService:JSONDecode(newFileData)
+        
+        REFREHSTHEMAINBUTTONS()
+        
+        Notify("Database Update", 
+            string.format("New: %d | Updated: %d", newAnimationsFound, updatedAnimations), 
+            5)
+    else
+        Notify("Database", "All animations are up to date!", 3)
+    end
+end
+
+
+LoadAndUpdateAnimations()
+
+Notify("PLEASE", "Donate me, im poor :(", 1)
+local lt = os.clock() - st
+Notify("loaded", string.format("in %.2f seconds.", lt), 5)
+Notify("small Anim Update", "Ah yes. fresh anims and RTHRO", 20)
+end)
