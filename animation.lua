@@ -48,6 +48,21 @@ local function applyAnimationsInstant(character)
     if not Animate then return false end
     local Hum = character:FindFirstChildOfClass("Humanoid") or character:FindFirstChildOfClass("AnimationController")
 
+    -- сброс leftover-статуса после смерти/респавна (иначе тело "наполовину" в анимации)
+    if Hum and Hum:IsA("Humanoid") then
+        pcall(function()
+            Hum.PlatformStand = false
+        end)
+    end
+    -- останавливаем все играющие треки, чтобы дефолтные не конфликтовали с новыми
+    if Hum and Hum.GetPlayingAnimationTracks then
+        pcall(function()
+            for _, track in ipairs(Hum:GetPlayingAnimationTracks()) do
+                track:Stop(0)
+            end
+        end)
+    end
+
     local applied = false
     pcall(function()
         local function setId(animSetName, animName, id)
@@ -204,7 +219,7 @@ frame.Text = ""
 frame.Size = getScaledSize(0.3, 0.4)
 frame.Position = UDim2.new(0.5, -getScaledSize(0.3,0.4).X.Offset/2, 0.5, -getScaledSize(0.3,0.4).Y.Offset/2)
 frame.BackgroundColor3 = Color3.new(0, 0, 0)
-frame.BackgroundTransparency = 0.5
+frame.BackgroundTransparency = 0.25
 frame.BorderSizePixel = 2
 frame.BorderColor3 = Color3.new(0,0,0)
 frame.Active = true
@@ -231,13 +246,13 @@ end
 
 local function fadeIn()
     local t = frame.BackgroundTransparency
-    while t > 0.5 do
+    while t > 0.25 do
         if t > 0.7 then
             t = t - 0.015
         else
             t = t - 0.05
         end
-        if t < 0.5 then t = 0.5 end
+        if t < 0.25 then t = 0.25 end
         frame.BackgroundTransparency = t
         task.wait(0.02)
     end
@@ -743,7 +758,7 @@ local managerFrame = Instance.new("Frame")
 managerFrame.Name = "AnimationManager"
 managerFrame.Size = getScaledSize(0.3, 0.4) 
 managerFrame.BackgroundColor3 = Color3.new(0, 0, 0)
-managerFrame.BackgroundTransparency = 0.5
+managerFrame.BackgroundTransparency = 0.25
 managerFrame.BorderSizePixel = 2
 managerFrame.BorderColor3 = Color3.new(0, 0, 0)
 managerFrame.Parent = screenGui
