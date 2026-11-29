@@ -19,79 +19,7 @@ local BaltGui = cloneref(game:GetService("CoreGui")) or game:GetService("CoreGui
 
 local Notifbro = {}
 function Notify(titletxt, text, time)
-    coroutine.wrap(function()
-        local GUI = Instance.new("ScreenGui")
-        local Main = Instance.new("Frame", GUI)
-        local title = Instance.new("TextLabel", Main)
-        local message = Instance.new("TextLabel", Main)
-
-        GUI.Name = "BackgroundNotif"
-        GUI.Parent = BaltGui
-
-        local sw = workspace.CurrentCamera.ViewportSize.X
-        local sh = workspace.CurrentCamera.ViewportSize.Y
-        local nh = sh / 7
-        local nw = sw / 5
-
-        Main.Name = "MainFrame"
-        Main.BackgroundColor3 = Color3.new(0.156863, 0.156863, 0.156863)
-        Main.BackgroundTransparency = 0.2
-        Main.BorderSizePixel = 0
-        Main.Size = UDim2.new(0, nw, 0, nh)
-
-        title.BackgroundColor3 = Color3.new(0, 0, 0)
-        title.BackgroundTransparency = 0.9
-        title.Size = UDim2.new(1, 0, 0, nh / 2)
-        title.Font = Enum.Font.GothamBold
-        title.Text = titletxt
-        title.TextColor3 = Color3.new(1, 1, 1)
-        title.TextScaled = true
-
-        message.BackgroundColor3 = Color3.new(0, 0, 0)
-        message.BackgroundTransparency = 1
-        message.Position = UDim2.new(0, 0, 0, nh / 2)
-        message.Size = UDim2.new(1, 0, 1, -nh / 2)
-        message.Font = Enum.Font.Gotham
-        message.Text = text
-        message.TextColor3 = Color3.new(1, 1, 1)
-        message.TextScaled = true
-
-        local offset = 50
-        for _, notif in ipairs(Notifbro) do
-            offset = offset + notif.Size.Y.Offset + 10
-        end
-
-        Main.Position = UDim2.new(1, 5, 0, offset)
-        table.insert(Notifbro, Main)
-
-        task.wait(0.1)
-        Main:TweenPosition(UDim2.new(1, -nw, 0, offset), Enum.EasingDirection.Out, Enum.EasingStyle.Bounce, 0.5, true)
-        Main:TweenSize(UDim2.new(0, nw * 1.06, 0, nh * 1.06), Enum.EasingDirection.Out, Enum.EasingStyle.Elastic, 0.5, true)
-        task.wait(0.1)
-        Main:TweenSize(UDim2.new(0, nw, 0, nh), Enum.EasingDirection.Out, Enum.EasingStyle.Elastic, 0.2, true)
-
-        task.wait(time)
-
-        Main:TweenSize(UDim2.new(0, nw * 1.06, 0, nh * 1.06), Enum.EasingDirection.In, Enum.EasingStyle.Elastic, 0.2, true)
-        task.wait(0.2)
-        Main:TweenSize(UDim2.new(0, nw, 0, nh), Enum.EasingDirection.In, Enum.EasingStyle.Elastic, 0.2, true)
-        task.wait(0.2)
-        Main:TweenPosition(UDim2.new(1, 5, 0, offset), Enum.EasingDirection.In, Enum.EasingStyle.Bounce, 0.5, true)
-        task.wait(0.1)
-
-        GUI:Destroy()
-        for i, notif in ipairs(Notifbro) do
-            if notif == Main then
-                table.remove(Notifbro, i)
-                break
-            end
-        end
-
-        for i, notif in ipairs(Notifbro) do
-            local newOffset = 50 + (nh + 10) * (i - 1)
-            notif:TweenPosition(UDim2.new(1, -nw, 0, newOffset), Enum.EasingDirection.Out, Enum.EasingStyle.Bounce, 0.5, true)
-        end
-    end)()
+    -- уведомления отключены
 end
 
 task.wait(0.1)
@@ -150,7 +78,14 @@ local function applyAnimationsInstant(character)
     -- персонаж остаётся управляемым и звуков воды нет
     if applied and Hum then
         pcall(function()
-            Hum:ChangeState(Enum.HumanoidStateType.Freefall)
+            -- полный рефреш как в оригинале: GettingUp -> Freefall,
+            -- иначе другие игроки видят сломанную анимацию
+            Hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            task.delay(0.05, function()
+                if Hum.Parent then
+                    Hum:ChangeState(Enum.HumanoidStateType.Freefall)
+                end
+            end)
         end)
     end
     return applied
@@ -268,8 +203,8 @@ frame.Name = "BaltBro"
 frame.Text = ""
 frame.Size = getScaledSize(0.3, 0.4)
 frame.Position = UDim2.new(0.5, -getScaledSize(0.3,0.4).X.Offset/2, 0.5, -getScaledSize(0.3,0.4).Y.Offset/2)
-frame.BackgroundColor3 = Color3.fromRGB(50,50,50)
-frame.BackgroundTransparency = 0.2
+frame.BackgroundColor3 = Color3.new(0, 0, 0)
+frame.BackgroundTransparency = 0.5
 frame.BorderSizePixel = 2
 frame.BorderColor3 = Color3.new(0,0,0)
 frame.Active = true
@@ -296,13 +231,13 @@ end
 
 local function fadeIn()
     local t = frame.BackgroundTransparency
-    while t > 0.2 do
+    while t > 0.5 do
         if t > 0.7 then
             t = t - 0.015
         else
             t = t - 0.05
         end
-        if t < 0.2 then t = 0.2 end
+        if t < 0.5 then t = 0.5 end
         frame.BackgroundTransparency = t
         task.wait(0.02)
     end
@@ -807,8 +742,8 @@ end
 local managerFrame = Instance.new("Frame")
 managerFrame.Name = "AnimationManager"
 managerFrame.Size = getScaledSize(0.3, 0.4) 
-managerFrame.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
-managerFrame.BackgroundTransparency = 0.2
+managerFrame.BackgroundColor3 = Color3.new(0, 0, 0)
+managerFrame.BackgroundTransparency = 0.5
 managerFrame.BorderSizePixel = 2
 managerFrame.BorderColor3 = Color3.new(0, 0, 0)
 managerFrame.Parent = screenGui
