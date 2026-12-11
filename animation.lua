@@ -1,5 +1,5 @@
 --[[
-    BALT · Animation Hub
+    BALT · Animation Hub  (v1.8)
     Разделы:   Animation · Creator · Configs
     Открыть / скрыть меню: плавающая кнопка "B" или RightShift
 
@@ -43,10 +43,6 @@ local function track(conn)
 end
 
 local Notifbro = {}
-local function Notify(titletxt, text, time)
-    -- прочие уведомления отключены
-end
-
 -- уведомление о смене анимации (единственное активное)
 local function NotifyAnim(titletxt, text, time)
     coroutine.wrap(function()
@@ -138,19 +134,19 @@ local ANIM_TYPES = {"Idle", "Walk", "Run", "Jump", "Fall", "Climb", "Swim", "Swi
 local TYPE_LABEL = {
     Idle = "Idle", Walk = "Walk", Run = "Run", Jump = "Jump", Fall = "Fall",
     Climb = "Climb", Swim = "Swim", SwimIdle = "Swim Idle",
-    Emote = "Emote", Donate = "Donate", All = "All", Extra = "Extra",
+    Emote = "Emote", All = "All", Extra = "Extra",
 }
 local SLOTS = {
-    Idle     = {set = "idle",     anims = {"Animation1", "Animation2"}, refresh = "default"},
-    Walk     = {set = "walk",     anims = {"WalkAnim"},                 refresh = "default"},
-    Run      = {set = "run",      anims = {"RunAnim"},                  refresh = "default"},
-    Jump     = {set = "jump",     anims = {"JumpAnim"},                 refresh = "default"},
-    Fall     = {set = "fall",     anims = {"FallAnim"},                 refresh = "default"},
-    Climb    = {set = "climb",    anims = {"ClimbAnim"},                refresh = "climb"},
-    Swim     = {set = "swim",     anims = {"Swim"},                     refresh = "swim"},
-    SwimIdle = {set = "swimidle", anims = {"SwimIdle"},                 refresh = "swim"},
+    Idle     = {set = "idle",     anims = {"Animation1", "Animation2"}},
+    Walk     = {set = "walk",     anims = {"WalkAnim"}},
+    Run      = {set = "run",      anims = {"RunAnim"}},
+    Jump     = {set = "jump",     anims = {"JumpAnim"}},
+    Fall     = {set = "fall",     anims = {"FallAnim"}},
+    Climb    = {set = "climb",    anims = {"ClimbAnim"}},
+    Swim     = {set = "swim",     anims = {"Swim"}},
+    SwimIdle = {set = "swimidle", anims = {"SwimIdle"}},
 }
-local TYPE_ORDER = {Emote = 20, Donate = 21}
+local TYPE_ORDER = {Emote = 20}
 for i, t in ipairs(ANIM_TYPES) do TYPE_ORDER[t] = i end
 
 local Util = {}
@@ -732,16 +728,6 @@ end)
 -- =====================================================================
 --                    ДЕЙСТВИЯ С ПЕРСОНАЖЕМ
 -- =====================================================================
-local function stopTracks(char)
-    char = char or LocalPlayer.Character
-    local Hum = char and (char:FindFirstChildOfClass("Humanoid") or char:FindFirstChildOfClass("AnimationController"))
-    if Hum then
-        pcall(function()
-            for _, tr in ipairs(Hum:GetPlayingAnimationTracks()) do tr:Stop(0) end
-        end)
-    end
-end
-
 local function setAnimation(animType, animationId, displayName)
     local slot = SLOTS[animType]
     if not slot then return false, "unknown slot" end
@@ -758,39 +744,42 @@ local function setAnimation(animType, animationId, displayName)
     return true
 end
 
+-- Эмоция играет поверх обычных анимаций с приоритетом Action:
+-- обычные анимации НЕ останавливаются, поэтому после эмоции персонаж
+-- сразу возвращается к своему idle, а не стоит "столбом".
+local emoteTrack, emoteConn
+local function stopEmote()
+    if emoteConn then emoteConn:Disconnect() emoteConn = nil end
+    if emoteTrack then
+        pcall(function() emoteTrack:Stop(0.2) end)
+        emoteTrack = nil
+    end
+end
+
 local function PlayEmote(animationId)
-    stopTracks()
+    stopEmote()
     local character = LocalPlayer.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not humanoid then return end
+    if not humanoid then return false end
     local animation = Instance.new("Animation")
     animation.AnimationId = "rbxassetid://" .. tostring(animationId)
     local animator = humanoid:FindFirstChildOfClass("Animator") or humanoid
-    local trackObj = animator:LoadAnimation(animation)
-    trackObj:Play()
+    local ok, trackObj = pcall(function() return animator:LoadAnimation(animation) end)
+    if not ok or not trackObj then return false end
+    trackObj.Priority = Enum.AnimationPriority.Action
+    trackObj:Play(0.15)
+    emoteTrack = trackObj
     local started = os.clock()
-    local conn
-    conn = RunService.RenderStepped:Connect(function()
-        local finished = os.clock() - started > 0.3 and not trackObj.IsPlaying
-        if finished or humanoid.MoveDirection.Magnitude > 0 or not humanoid.Parent then
-            trackObj:Stop()
-            conn:Disconnect()
+    emoteConn = RunService.Heartbeat:Connect(function()
+        if os.clock() - started < 0.3 then return end
+        if not trackObj.IsPlaying or humanoid.MoveDirection.Magnitude > 0 or not humanoid.Parent then
+            if emoteTrack == trackObj then stopEmote() end
         end
     end)
+    return true
 end
 
 local setclip = setclipboard or toclipboard
-
-local function Buy(gamePassID)
-    local ok = pcall(function()
-        game:GetService("MarketplaceService"):PromptGamePassPurchase(LocalPlayer, gamePassID)
-    end)
-    if not ok and setclip then
-        pcall(setclip, "https://www.roblox.com/game-pass/" .. gamePassID)
-        return "copied"
-    end
-    return ok and "prompted" or "failed"
-end
 
 local function resolveAnimId(input)
     local id = Util.cleanId(input)
@@ -1208,6 +1197,41 @@ local function saveDatabase()
     Util.write(DB_FILE, Util.encode(Animations))
 end
 
+-- 100 популярных эмоций Roblox (ID анимаций R15, не каталожные ID).
+-- Формат: {"Название", ID}. Проигрываются поверх обычных анимаций.
+local EMOTES = {
+    {"Wave", 507770239}, {"Point", 507770453}, {"Cheer", 507770677}, {"Laugh", 507770818},
+    {"Dance", 507771019}, {"Dance 2", 507776043}, {"Dance 3", 507777268},
+    {"Hello", 3344650532}, {"Salute", 3333474484}, {"Shrug", 3334392772}, {"Tilt", 3334538554},
+    {"Stadium", 3338055167}, {"Point 2", 3344585679}, {"Applaud", 5915693819}, {"Agree", 4841397952},
+    {"Disagree", 4841401869}, {"Happy", 4841405708}, {"Sad", 4841407203}, {"Shy", 3337978742},
+    {"Haha", 3337966527}, {"Confused", 4940561610}, {"Cower", 4940563117}, {"Curtsy", 4555816777},
+    {"Beckon", 5230598276}, {"Bored", 5230599789}, {"Sleep", 4686925579}, {"Tantrum", 5104341999},
+    {"Celebrate", 3338097973}, {"Jumping Wave", 4940564896}, {"Jumping Cheer", 5895324424},
+    {"High Wave", 5915690960}, {"Dismissive Wave", 3333272779}, {"Floss Dance", 5917459365},
+    {"Robot", 3338025566}, {"Monkey", 3333499508}, {"Fashionable", 3333331310}, {"Baby Dance", 4265725525},
+    {"Cha-Cha", 6862001787}, {"Shuffle", 4349242221}, {"Top Rock", 3361276673}, {"Around Town", 3303391864},
+    {"Fancy Feet", 3333432454}, {"Hype Dance", 3695333486}, {"Bodybuilder", 3333387824}, {"Idol", 4101966434},
+    {"Godlike", 3337994105}, {"Hero Landing", 5104344710}, {"Line Dance", 4049037604}, {"Side to Side", 3333136415},
+    {"Dolphin Dance", 5918726674}, {"Samba", 6869766175}, {"Break Dance", 5915648917}, {"Greatest", 3338042785},
+    {"Twirl", 3334968680}, {"Dizzy", 3361426436}, {"Fast Hands", 4265701731}, {"Tree", 4049551434},
+    {"Power Blast", 4841403964}, {"Swish", 3361481910}, {"Rock On", 5915714366}, {"Block Partier", 6862022283},
+    {"Dorky Dance", 4212455378}, {"Zombie", 4210116953}, {"T", 3338010159}, {"Fishing", 3334832150},
+    {"Keeping Time", 4555808220}, {"Air Dance", 4555782893}, {"Y", 4349285876}, {"Louder", 3338083565},
+    {"Sneaky", 3334424322}, {"Heisman Pose", 3695263073}, {"Jacks", 3338066331}, {"Superhero Reveal", 3695373233},
+    {"Air Guitar", 3695300085}, {"Bunny Hop", 4641985101}, {"Sandwich Dance", 4406555273}, {"Chicken Dance", 4841399916},
+    {"High Hands", 9710985298}, {"Super Charge", 10478338114}, {"Swag Walk", 10478341260},
+    {"Old Town Road - Lil Nas X", 5937560570}, {"Panini Dance - Lil Nas X", 5915713518},
+    {"Rodeo Dance - Lil Nas X", 5918728267}, {"HOLIDAY Dance - Lil Nas X", 5937558680},
+    {"Country Line Dance - Lil Nas X", 5915712534}, {"Show Dem Wrists - KSI", 7198989668},
+    {"Boxing Punch - KSI", 7202863182}, {"Hips Poppin' - Zara Larsson", 6797888062},
+    {"Hyperfast 5G Dance", 9408617181}, {"Victory - 24kGoldn", 9178377686}, {"Quiet Waves", 7465981288},
+    {"Wanna Play?", 16646423316}, {"Mini Kong", 17000021306}, {"Festive Dance", 15679621440},
+    {"Skadoosh - Kung Fu Panda 4", 16371217304}, {"SpongeBob Dance", 18443245017}, {"Shrek Roar", 18524313628},
+    {"TMNT Dance", 18665811005}, {"HOT TO GO! - Chappell Roan", 85267023718407}, {"Rasputin - Boney M.", 114872820353992},
+}
+
+
 -- =====================================================================
 --                                 UI
 -- =====================================================================
@@ -1238,7 +1262,6 @@ local TypeColor = {
     Swim     = Color3.fromRGB(70, 195, 240),
     SwimIdle = Color3.fromRGB(110, 225, 215),
     Emote    = Color3.fromRGB(255, 110, 120),
-    Donate   = Color3.fromRGB(255, 200, 60),
     Extra    = Color3.fromRGB(255, 110, 120),
 }
 local SHADOW_IMG = "rbxassetid://6014261993"
@@ -1288,19 +1311,17 @@ local function themeColors()
     return p.c1, p.c2
 end
 
--- тёмный текст на светлом градиенте, белый - на тёмном
-local function textOn(c1, c2)
-    local m = c1:Lerp(c2, 0.5)
-    local lum = 0.299 * m.R + 0.587 * m.G + 0.114 * m.B
-    return lum > 0.62 and Color3.fromRGB(18, 18, 26) or Color3.new(1, 1, 1)
-end
+-- Текст на кнопках цвета темы всегда чёрный.
+-- (UIGradient на кнопке красит и сам текст, поэтому белый текст
+--  становился цветом кнопки и пропадал; чёрный остаётся чёрным.)
+local ON_ACCENT = Color3.fromRGB(10, 10, 14)
 
 local function deriveTheme()
     local c1, c2 = themeColors()
     Theme.Accent, Theme.Accent2 = c1, c2
     -- обводки слегка окрашены в цвет темы
     Theme.Stroke = c1:Lerp(c2, 0.5):Lerp(Color3.fromRGB(40, 40, 54), 0.74)
-    Theme.OnAccent = textOn(c1, c2)
+    Theme.OnAccent = ON_ACCENT
     TypeColor.All = c1
 end
 
@@ -1400,9 +1421,6 @@ local function Pad(l, r, t, b)
         PaddingLeft = UDim.new(0, l or 0), PaddingRight = UDim.new(0, r or l or 0),
         PaddingTop = UDim.new(0, t or l or 0), PaddingBottom = UDim.new(0, b or t or l or 0),
     })
-end
-local function Gradient(c1, c2, rot)
-    return New("UIGradient", {Color = ColorSequence.new(c1, c2), Rotation = rot or 0})
 end
 local function List(dir, pad, halign, valign)
     return New("UIListLayout", {
@@ -1639,15 +1657,10 @@ local function makeMark(parent, size, props)
 end
 
 do
-    UI.LogoGlow = New("ImageLabel", {
-        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 31, 0.5, 0), Size = UDim2.fromOffset(60, 60),
-        BackgroundTransparency = 1, Image = SHADOW_IMG, ImageColor3 = Theme.Accent, ImageTransparency = 0.72,
-        ScaleType = Enum.ScaleType.Stretch, Parent = UI.TopBar,
-    })
-    local _, outer = makeMark(UI.TopBar, 32, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 31, 0.5, 0)})
+    local _, outer = makeMark(UI.TopBar, 40, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 34, 0.5, 0)})
     UI.LogoMark = outer
-    Label({Text = "BALT", Font = Enum.Font.GothamBlack, TextSize = 15, Position = UDim2.fromOffset(56, 10), Size = UDim2.fromOffset(90, 16), Parent = UI.TopBar})
-    Label({Text = "animation hub", TextSize = 11, TextColor3 = Theme.SubText, Position = UDim2.fromOffset(56, 27), Size = UDim2.fromOffset(90, 14), Parent = UI.TopBar})
+    Label({Text = "BALT", Font = Enum.Font.GothamBlack, TextSize = 16, Position = UDim2.fromOffset(62, 9), Size = UDim2.fromOffset(86, 17), Parent = UI.TopBar})
+    Label({Text = "animation hub", TextSize = 11, TextColor3 = Theme.SubText, Position = UDim2.fromOffset(62, 27), Size = UDim2.fromOffset(86, 14), Parent = UI.TopBar})
 end
 
 local TABS = {"Animation", "Creator", "Configs", "Themes"}
@@ -1696,7 +1709,7 @@ UI.StatusText = Label({
     Size = UDim2.new(1, -230, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, Parent = UI.Footer,
 })
 Label({
-    Text = "Version: 1.7", TextSize = 11, TextColor3 = Theme.Muted,
+    Text = "Version: 1.8", TextSize = 11, TextColor3 = Theme.Muted,
     TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(1, -210, 0, 0), Size = UDim2.new(0, 210, 1, 0), Parent = UI.Footer,
 })
 
@@ -1814,6 +1827,7 @@ local function createEntry(kind, t, name, data)
         kind = kind, type = t, name = name, data = data, button = btn, stroke = stroke,
         category = (kind == "anim") and t or "Extra",
         search = (name .. " " .. (TYPE_LABEL[t] or t)):lower(),
+        sortKey = name:lower(),
     }
     e.dot = New("Frame", {Size = UDim2.fromOffset(6, 6), Position = UDim2.new(0, 10, 0.5, -3), BackgroundColor3 = color, Visible = false, Parent = btn}, {Round()})
     e.nameLabel = Label({
@@ -1849,9 +1863,11 @@ local function reorderEntries()
     table.sort(AnimEntries, function(a, b)
         local oa, ob = TYPE_ORDER[a.type] or 99, TYPE_ORDER[b.type] or 99
         if oa ~= ob then return oa < ob end
-        return a.name:lower() < b.name:lower()
+        return a.sortKey < b.sortKey
     end)
-    for i, e in ipairs(AnimEntries) do e.button.LayoutOrder = i end
+    for i, e in ipairs(AnimEntries) do
+        if e.button.LayoutOrder ~= i then e.button.LayoutOrder = i end
+    end
 end
 
 local function applyFilter(resetScroll)
@@ -1867,7 +1883,16 @@ local function applyFilter(resetScroll)
     UI.AnimEmpty.Visible = shown == 0
     if resetScroll then UI.AnimScroll.CanvasPosition = Vector2.new(0, 0) end
 end
-UI.SearchBox:GetPropertyChangedSignal("Text"):Connect(function() applyFilter(true) end)
+do
+    local token = 0
+    UI.SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+        token += 1
+        local my = token
+        task.delay(0.08, function()
+            if my == token then applyFilter(true) end
+        end)
+    end)
+end
 
 -- боковая панель: категории + текущие анимации по слотам
 UI.Side = Panel({Position = UDim2.new(1, -SIDEBAR_W, 0, 0), Size = UDim2.new(0, SIDEBAR_W, 1, 0), Parent = AnimPage})
@@ -1919,7 +1944,7 @@ local function updateSidebar()
     local total = 0
     for _, e in ipairs(AnimEntries) do if e.kind == "anim" then total += 1 end end
     UI.SideRows.All.value.Text = total .. " anims"
-    UI.SideRows.Extra.value.Text = "emotes · donate"
+    UI.SideRows.Extra.value.Text = #EMOTES .. " emotes"
 end
 
 UI.SideSave = Button({Text = "Save as config", TextSize = 12, Position = UDim2.new(0, 6, 1, -40), Size = UDim2.new(1, -86, 0, 34), Parent = UI.Side}, "accent")
@@ -1949,11 +1974,11 @@ onEntryClick = function(e)
             end
         end)
     elseif e.kind == "emote" then
-        PlayEmote(e.data)
-        setStatus("Playing emote " .. e.name, "info")
-    elseif e.kind == "donate" then
-        local res = Buy(e.data)
-        if res == "copied" then setStatus("Gamepass link copied to clipboard", "info") end
+        if PlayEmote(e.data) then
+            setStatus("Playing emote " .. e.name, "info")
+        else
+            setStatus("Could not play emote " .. e.name, "error")
+        end
     end
 end
 
@@ -2436,7 +2461,7 @@ Label({
 
 local function updateCustomPreview()
     UI.CustomPreviewGrad.Color = ColorSequence.new(ThemeState.custom1, ThemeState.custom2)
-    UI.CustomPreviewText.TextColor3 = textOn(ThemeState.custom1, ThemeState.custom2)
+    UI.CustomPreviewText.TextColor3 = ON_ACCENT
 end
 updateCustomPreview()
 
@@ -2582,8 +2607,6 @@ table.insert(Themed.hooks, function()
     end
     setCreatorType(creatorType)
     selectConfig(selectedConfig)
-    UI.LogoGlow.ImageColor3 = Theme.Accent
-    if UI.OpenGlow then UI.OpenGlow.ImageColor3 = Theme.Accent end
     refreshThemeCards()
 end)
 
@@ -2604,18 +2627,6 @@ UI.OpenHolder = New("Frame", {
     Size = UDim2.fromOffset(58, 58), BackgroundTransparency = 1, ZIndex = 20, Parent = gui,
 })
 UI.OpenScale = New("UIScale", {Scale = openBaseScale(), Parent = UI.OpenHolder})
--- мягкая тень снизу
-New("ImageLabel", {
-    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 5), Size = UDim2.new(1, 30, 1, 30),
-    BackgroundTransparency = 1, Image = SHADOW_IMG, ImageColor3 = Color3.new(0, 0, 0), ImageTransparency = 0.35,
-    ScaleType = Enum.ScaleType.Stretch, ZIndex = 18, Parent = UI.OpenHolder,
-})
--- цветное свечение (дышит)
-UI.OpenGlow = New("ImageLabel", {
-    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, 46, 1, 46),
-    BackgroundTransparency = 1, Image = SHADOW_IMG, ImageColor3 = Theme.Accent, ImageTransparency = 0.55,
-    ScaleType = Enum.ScaleType.Stretch, ZIndex = 19, Parent = UI.OpenHolder,
-})
 -- сама кнопка: тёмное "стекло" как у окна
 UI.OpenBtn = New("TextButton", {
     Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Panel, AutoButtonColor = false, Text = "",
@@ -2736,15 +2747,10 @@ track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if input.KeyCode == Enum.KeyCode.RightShift then toggleWindow() end
 end))
 
--- вращение обводки + "дыхание" свечения
-local glowCur = 0.55
-track(RunService.Heartbeat:Connect(function(dt)
-    local t = os.clock()
-    UI.OpenStrokeGrad.Rotation = (t * 60) % 360
-    local target = openHover and 0.22 or 0.55
-    glowCur += (target - glowCur) * math.min(1, dt * 8)
-    UI.OpenGlow.ImageTransparency = math.clamp(glowCur + math.sin(t * 2.2) * 0.07, 0, 1)
-end))
+-- медленное вращение градиента обводки: бесконечный твин считает движок,
+-- скрипту не нужно ничего делать каждый кадр
+UI.OpenStrokeGrad.Rotation = 0
+TweenService:Create(UI.OpenStrokeGrad, TweenInfo.new(6, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1), {Rotation = 360}):Play()
 
 track(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
     baseScale = computeScale()
@@ -2755,12 +2761,6 @@ end))
 -- =====================================================================
 --                    НАПОЛНЕНИЕ СПИСКА + ОНЛАЙН-БАЗА
 -- =====================================================================
-local EMOTES = {
-    {"Dance 1", 12521009666}, {"Dance 2", 12521169800}, {"Dance 3", 12521178362},
-    {"Cheer", 12521021991}, {"Laugh", 12521018724}, {"Point", 12521007694}, {"Wave", 12521004586},
-}
-local DONATES = {{20, 1131371530}, {200, 1131065702}, {183, 1129915318}, {2000, 1128299749}}
-
 local function buildAnimList()
     -- снимок базы, чтобы онлайн-обновление не ломало обход таблиц
     local snapshot = {}
@@ -2784,7 +2784,6 @@ local function buildAnimList()
         end
     end
     for _, em in ipairs(EMOTES) do createEntry("emote", "Emote", em[1], em[2]) end
-    for _, d in ipairs(DONATES) do createEntry("donate", "Donate", "Donate " .. d[1] .. " Robux", d[2]) end
     reorderEntries()
     applyFilter(false)
     updateSidebar()
