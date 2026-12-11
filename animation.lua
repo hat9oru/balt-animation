@@ -313,63 +313,165 @@ local function captureDefaults(character, force)
     end
 end
 
--- Применяет все слоты за один кадр: без freeze, без wait'ов и без состояния Swimming.
--- restoreDefaults = true -> пустые слоты возвращаются к стандартным анимациям персонажа.
-local function applyAnimationsInstant(character, restoreDefaults)
-    character = character or LocalPlayer.Character
-    if not character then return false end
-    local Animate = character:FindFirstChild("Animate")
-    if not Animate then return false end
-    local Hum = character:FindFirstChildOfClass("Humanoid") or character:FindFirstChildOfClass("AnimationController")
+-- =====================================================================
+--   ДВИЖОК ПРИМЕНЕНИЯ АНИМАЦИЙ (v2)
+--   Почему раньше у других игроков было 20-30 сек без анимаций:
+--   старый способ гасил ВСЕ треки (Stop(0)), сбрасывал id в 0, анкерил
+--   персонажа и дёргал состояния Humanoid (GettingUp/Freefall/Swimming).
+--   Стандартный Animate после этого "думал", что трек ещё играет, и не
+--   запускал новый, пока не сменится состояние, а другие клиенты получали
+--   пачку остановленных треков / треков с id 0 и долго не могли синхронизироваться.
+--   Новый способ:
+--     1) новые анимации сначала предзагружаются (ContentProvider),
+--        старая анимация в это время продолжает играть;
+--     2) id записываются в Animate (только реально изменившиеся);
+--     3) Animate перезапускается, он сам сразу включает новые треки,
+--        а они нормально реплицируются всем игрокам;
+--     4) никаких freeze / anchor / PlatformStand / ChangeState.
+-- =====================================================================
+local ContentProvider = game:GetService("ContentProvider")
+-- персонаж, у которого уже сняты дефолтные id (до этого в его Animate ничего не пишем)
+local preparedCharacter = nil
 
-    if Hum and Hum:IsA("Humanoid") then
-        pcall(function() Hum.PlatformStand = false end)
+-- желаемые URL для слота (или nil, если слот не задан)
+local function desiredUrls(t, restoreDefaults)
+    local value = lastAnimations[t]
+    if value ~= nil then
+        local ids = type(value) == "table" and value or {value}
+        local out = {}
+        for i, id in ipairs(ids) do out[i] = ANIM_PREFIX .. tostring(id) end
+        return out
+    elseif restoreDefaults and defaultIds[t] then
+        return defaultIds[t]
     end
-    if Hum then
-        pcall(function()
-            for _, tr in ipairs(Hum:GetPlayingAnimationTracks()) do tr:Stop(0) end
-        end)
-    end
+    return nil
+end
 
-    local applied = false
+local function collectUrls(restoreDefaults)
+    local list, seen = {}, {}
     for _, t in ipairs(ANIM_TYPES) do
-        local slot = SLOTS[t]
-        local set = Animate:FindFirstChild(slot.set)
-        if set then
-            local value = lastAnimations[t]
-            local ids
-            if value ~= nil then
-                ids = type(value) == "table" and value or {value}
-            elseif restoreDefaults and defaultIds[t] then
-                ids = defaultIds[t]
-            end
-            if ids then
-                for i, animName in ipairs(slot.anims) do
-                    local anim = set:FindFirstChild(animName)
-                    local id = ids[i] or ids[1]
-                    if anim and id ~= nil then
-                        pcall(function()
-                            local s = tostring(id)
-                            anim.AnimationId = s:find("://", 1, true) and s or (ANIM_PREFIX .. s)
-                        end)
-                        applied = true
-                    end
+        local urls = desiredUrls(t, restoreDefaults)
+        if urls then
+            for _, u in ipairs(urls) do
+                local id = Util.cleanId(u)
+                if id and id ~= "0" and not seen[id] then
+                    seen[id] = true
+                    table.insert(list, u)
                 end
             end
         end
     end
+    return list
+end
 
-    -- полный рефреш как в оригинале: GettingUp -> Freefall,
-    -- иначе другие игроки видят сломанную анимацию
-    if applied and Hum then
+-- предзагрузка анимаций, ждём не дольше timeout секунд
+local function preloadUrls(urls, timeout)
+    if #urls == 0 then return end
+    local insts = {}
+    for _, url in ipairs(urls) do
+        local a = Instance.new("Animation")
+        a.AnimationId = url
+        table.insert(insts, a)
+    end
+    local done = false
+    task.spawn(function()
+        pcall(function() ContentProvider:PreloadAsync(insts) end)
+        done = true
+    end)
+    if timeout and timeout > 0 then
+        local t0 = os.clock()
+        while not done and os.clock() - t0 < timeout do task.wait() end
+    end
+end
+
+-- записывает id в Animate; сравнение только по числовому id. true = что-то изменилось
+local function writeSlotIds(Animate, restoreDefaults)
+    local changed = false
+    for _, t in ipairs(ANIM_TYPES) do
+        local slot = SLOTS[t]
+        local set = Animate:FindFirstChild(slot.set)
+        local urls = set and desiredUrls(t, restoreDefaults)
+        if urls then
+            for i, animName in ipairs(slot.anims) do
+                local anim = set:FindFirstChild(animName)
+                local url = urls[i] or urls[1]
+                if anim and anim:IsA("Animation") and url and Util.cleanId(anim.AnimationId) ~= Util.cleanId(url) then
+                    pcall(function() anim.AnimationId = url end)
+                    changed = true
+                end
+            end
+        end
+    end
+    return changed
+end
+
+-- перезапуск Animate: гасим только его собственные треки (мягко) и запускаем скрипт заново
+local lastRestart = 0
+local function restartAnimate(character, Animate)
+    lastRestart = os.clock()
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    local disabled = pcall(function() Animate.Disabled = true end)
+    if hum then
         pcall(function()
-            Hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-            task.delay(0.05, function()
-                if Hum.Parent then Hum:ChangeState(Enum.HumanoidStateType.Freefall) end
-            end)
+            for _, tr in ipairs(hum:GetPlayingAnimationTracks()) do
+                local a = tr.Animation
+                if a and a:IsDescendantOf(Animate) then tr:Stop(0.15) end
+            end
         end)
     end
-    return applied
+    local restarted = false
+    if disabled then
+        task.wait()
+        restarted = pcall(function() Animate.Disabled = false end)
+    end
+    -- запасной путь (если исполнитель не даёт перезапустить скрипт)
+    if not restarted and hum then
+        pcall(function() Animate.Disabled = false end)
+        pcall(function()
+            hum:ChangeState(Enum.HumanoidStateType.Landed)
+        end)
+    end
+end
+
+-- opts: restoreDefaults (пустые слоты -> стандартные), preload (ждать предзагрузку), force
+local function applyNow(character, opts)
+    opts = opts or {}
+    character = character or LocalPlayer.Character
+    local Animate = character and character:FindFirstChild("Animate")
+    if not Animate or character ~= preparedCharacter then return false end
+    local urls = collectUrls(opts.restoreDefaults)
+    if opts.preload then
+        preloadUrls(urls, 2.5)
+    else
+        task.spawn(preloadUrls, urls, 0)
+    end
+    if not running or Animate.Parent ~= character then return false end
+    local changed = writeSlotIds(Animate, opts.restoreDefaults)
+    if changed or opts.force then
+        restartAnimate(character, Animate)
+    end
+    return true
+end
+
+-- очередь применения: при быстрых кликах применяется только последний выбор
+local applyBusy, applyQueued, queuedOpts = false, false, {}
+local function requestApply(opts)
+    opts = opts or {}
+    queuedOpts.restoreDefaults = queuedOpts.restoreDefaults or opts.restoreDefaults
+    queuedOpts.preload = queuedOpts.preload or opts.preload
+    applyQueued = true
+    if applyBusy then return end
+    applyBusy = true
+    task.spawn(function()
+        while applyQueued and running do
+            applyQueued = false
+            local o = queuedOpts
+            queuedOpts = {}
+            local ok, err = pcall(applyNow, nil, o)
+            if not ok then warn("[Balt] apply failed:", err) end
+        end
+        applyBusy = false
+    end)
 end
 
 -- =====================================================================
@@ -474,7 +576,7 @@ function Configs.apply(name)
         lastNames[t] = (v ~= nil) and (cfg.names[t] or resolveName(t, v)) or nil
     end
     saveState()
-    applyAnimationsInstant(nil, true)
+    requestApply({restoreDefaults = true, preload = true})
     return true
 end
 
@@ -569,6 +671,7 @@ end
 
 Configs.load()
 captureDefaults(LocalPlayer.Character)
+preparedCharacter = LocalPlayer.Character
 
 -- автозагрузка выбранного конфига
 if Configs.autoload ~= "" and Configs.list[Configs.autoload] then
@@ -580,57 +683,44 @@ if Configs.autoload ~= "" and Configs.list[Configs.autoload] then
     saveState()
 end
 
+-- сразу после инжекта: без ожидания, предзагрузка идёт параллельно
 if next(lastAnimations) then
-    applyAnimationsInstant()
+    applyNow(nil, {})
 end
 
--- респавн: мгновенно, без фриза и звуков воды
+-- респавн: id записываются как только появился Animate, затем он перезапускается
 track(LocalPlayer.CharacterAdded:Connect(function(character)
-    character:WaitForChild("Humanoid", 10)
     local animate = character:WaitForChild("Animate", 10)
     if not animate or not running then return end
+    animate:WaitForChild("idle", 3)
+    character:WaitForChild("Humanoid", 5)
     captureDefaults(character, true)
+    preparedCharacter = character
     if next(lastAnimations) then
-        applyAnimationsInstant(character)
+        applyNow(character, {})
     end
 end))
 
--- watchdog: анимации не должны пропадать, пока Balt запущен
+-- watchdog: если игра сбросила id - тихо возвращаем их.
+-- Сравнение по числовому id (без ложных срабатываний), перезапуск Animate не чаще раза в 5 сек.
 task.spawn(function()
     while running do
         task.wait(1)
-        if running and next(lastAnimations) then
+        if running and not applyBusy and next(lastAnimations) then
             local char = LocalPlayer.Character
-            local Animate = char and char:FindFirstChild("Animate")
+            local Animate = char and char == preparedCharacter and char:FindFirstChild("Animate")
             if Animate then
-                local needsReapply = false
-                pcall(function()
-                    for _, t in ipairs(ANIM_TYPES) do
-                        local value = lastAnimations[t]
-                        if value ~= nil then
-                            local slot = SLOTS[t]
-                            local set = Animate:FindFirstChild(slot.set)
-                            if set then
-                                local ids = type(value) == "table" and value or {value}
-                                for i, animName in ipairs(slot.anims) do
-                                    local anim = set:FindFirstChild(animName)
-                                    local id = ids[i] or ids[1]
-                                    if anim and anim.AnimationId ~= ANIM_PREFIX .. tostring(id) then
-                                        needsReapply = true
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end)
-                if needsReapply then applyAnimationsInstant(char) end
+                local ok, changed = pcall(writeSlotIds, Animate, false)
+                if ok and changed and os.clock() - lastRestart > 5 then
+                    restartAnimate(char, Animate)
+                end
             end
         end
     end
 end)
 
 -- =====================================================================
---                    ДЕЙСТВИЯ С ПЕРСОНАЖЕМ (как в оригинале)
+--                    ДЕЙСТВИЯ С ПЕРСОНАЖЕМ
 -- =====================================================================
 local function stopTracks(char)
     char = char or LocalPlayer.Character
@@ -642,83 +732,20 @@ local function stopTracks(char)
     end
 end
 
-local function freeze()
-    local character = LocalPlayer.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not humanoid then return end
-    humanoid.PlatformStand = true
-    task.spawn(function()
-        for _, part in ipairs(character:GetDescendants()) do
-            if part:IsA("BasePart") and not part.Anchored then part.Anchored = true end
-        end
-    end)
-end
-
-local function unfreeze()
-    local character = LocalPlayer.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not humanoid then return end
-    humanoid.PlatformStand = false
-    task.spawn(function()
-        for _, part in ipairs(character:GetDescendants()) do
-            if part:IsA("BasePart") and part.Anchored then part.Anchored = false end
-        end
-    end)
-end
-
-local function refreshState(kind)
-    local character = LocalPlayer.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not humanoid then return end
-    if kind == "swim" then
-        humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-        task.wait(0.1)
-        humanoid:ChangeState(Enum.HumanoidStateType.Swimming)
-    elseif kind == "climb" then
-        humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-        task.wait(0.1)
-        humanoid:ChangeState(Enum.HumanoidStateType.Climbing)
-    else
-        humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
-    end
-end
-
-local animBusy = false
 local function setAnimation(animType, animationId, displayName)
     local slot = SLOTS[animType]
     if not slot then return false, "unknown slot" end
-    if animBusy then return false, "busy" end
     local value = Util.normalizeSlot(animType, animationId)
     if value == nil then return false, "bad id" end
     local char = LocalPlayer.Character
     local Animate = char and char:FindFirstChild("Animate")
-    local set = Animate and Animate:FindFirstChild(slot.set)
-    if not set then return false, "Animate not found" end
-
-    animBusy = true
-    freeze()
-    task.wait(0.1)
-    local ok, err = pcall(function()
-        stopTracks(char)
-        local ids = type(value) == "table" and value or {value}
-        for _, animName in ipairs(slot.anims) do
-            local a = set:FindFirstChild(animName)
-            if a then a.AnimationId = ANIM_PREFIX .. "0" end
-        end
-        for i, animName in ipairs(slot.anims) do
-            local a = set:FindFirstChild(animName)
-            if a then a.AnimationId = ANIM_PREFIX .. tostring(ids[i] or ids[1]) end
-        end
-        lastAnimations[animType] = value
-        lastNames[animType] = displayName
-        saveState()
-        refreshState(slot.refresh)
-    end)
-    if not ok then warn("[Balt] Failed to set animation:", err) end
-    task.wait(0.1)
-    unfreeze()
-    animBusy = false
-    return ok, err
+    if not Animate then return false, "Animate not found" end
+    if not Animate:FindFirstChild(slot.set) then return false, "slot not supported in this game" end
+    lastAnimations[animType] = value
+    lastNames[animType] = displayName
+    saveState()
+    requestApply({preload = true})
+    return true
 end
 
 local function PlayEmote(animationId)
@@ -1729,7 +1756,7 @@ withConfirm(UI.SideReset, "Sure?", function()
         lastNames[t] = nil
     end
     saveState()
-    applyAnimationsInstant(nil, true)
+    requestApply({restoreDefaults = true})
     onStateChanged()
     setStatus("All slots reset to default animations")
 end)
