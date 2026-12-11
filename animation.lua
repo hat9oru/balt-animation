@@ -1243,6 +1243,135 @@ local TypeColor = {
 }
 local SHADOW_IMG = "rbxassetid://6014261993"
 
+-- =====================================================================
+--                               ТЕМЫ
+-- =====================================================================
+local THEME_FILE = "BaltTheme.json"
+local THEME_PRESETS = {
+    {name = "Violet",  c1 = Color3.fromRGB(132, 96, 255),  c2 = Color3.fromRGB(64, 172, 255)},
+    {name = "Sunset",  c1 = Color3.fromRGB(255, 62, 88),   c2 = Color3.fromRGB(255, 166, 64)},
+    {name = "Ocean",   c1 = Color3.fromRGB(0, 118, 255),   c2 = Color3.fromRGB(0, 222, 210)},
+    {name = "Mint",    c1 = Color3.fromRGB(30, 200, 120),  c2 = Color3.fromRGB(170, 240, 90)},
+    {name = "Sakura",  c1 = Color3.fromRGB(255, 92, 170),  c2 = Color3.fromRGB(190, 110, 255)},
+    {name = "Gold",    c1 = Color3.fromRGB(255, 200, 50),  c2 = Color3.fromRGB(255, 118, 40)},
+    {name = "Aurora",  c1 = Color3.fromRGB(0, 214, 170),   c2 = Color3.fromRGB(150, 90, 255)},
+    {name = "Crimson", c1 = Color3.fromRGB(255, 40, 72),   c2 = Color3.fromRGB(150, 24, 110)},
+    {name = "Ice",     c1 = Color3.fromRGB(120, 200, 255), c2 = Color3.fromRGB(225, 245, 255)},
+    {name = "Mono",    c1 = Color3.fromRGB(235, 235, 245), c2 = Color3.fromRGB(120, 120, 140)},
+}
+local ThemeState = {
+    preset = "Violet",
+    custom1 = Color3.fromRGB(255, 70, 130),
+    custom2 = Color3.fromRGB(80, 120, 255),
+}
+
+local function hexOf(c)
+    return string.format("#%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+end
+
+local function parseHex(s)
+    s = Util.trim(s):gsub("#", "")
+    if not s:match("^%x%x%x%x%x%x$") then return nil end
+    return Color3.fromRGB(tonumber(s:sub(1, 2), 16), tonumber(s:sub(3, 4), 16), tonumber(s:sub(5, 6), 16))
+end
+
+local function findPreset(name)
+    for _, p in ipairs(THEME_PRESETS) do
+        if p.name == name then return p end
+    end
+    return nil
+end
+
+local function themeColors()
+    if ThemeState.preset == "Custom" then return ThemeState.custom1, ThemeState.custom2 end
+    local p = findPreset(ThemeState.preset) or THEME_PRESETS[1]
+    return p.c1, p.c2
+end
+
+-- тёмный текст на светлом градиенте, белый - на тёмном
+local function textOn(c1, c2)
+    local m = c1:Lerp(c2, 0.5)
+    local lum = 0.299 * m.R + 0.587 * m.G + 0.114 * m.B
+    return lum > 0.62 and Color3.fromRGB(18, 18, 26) or Color3.new(1, 1, 1)
+end
+
+local function deriveTheme()
+    local c1, c2 = themeColors()
+    Theme.Accent, Theme.Accent2 = c1, c2
+    -- обводки слегка окрашены в цвет темы
+    Theme.Stroke = c1:Lerp(c2, 0.5):Lerp(Color3.fromRGB(40, 40, 54), 0.74)
+    Theme.OnAccent = textOn(c1, c2)
+    TypeColor.All = c1
+end
+
+do
+    local data = Util.decode(Util.read(THEME_FILE))
+    if type(data) == "table" then
+        if type(data.preset) == "string" and (data.preset == "Custom" or findPreset(data.preset)) then
+            ThemeState.preset = data.preset
+        end
+        local c1 = type(data.custom1) == "string" and parseHex(data.custom1)
+        local c2 = type(data.custom2) == "string" and parseHex(data.custom2)
+        if c1 then ThemeState.custom1 = c1 end
+        if c2 then ThemeState.custom2 = c2 end
+    end
+end
+deriveTheme()
+
+local function saveTheme()
+    Util.write(THEME_FILE, Util.encode({
+        preset = ThemeState.preset,
+        custom1 = hexOf(ThemeState.custom1),
+        custom2 = hexOf(ThemeState.custom2),
+    }))
+end
+
+-- реестр объектов, которые перекрашиваются при смене темы
+local Themed = {grads = {}, strokes = {}, onAccent = {}, scrolls = {}, hooks = {}, adds = 0}
+local function themedAdd(tbl, obj, value)
+    tbl[obj] = value or true
+    Themed.adds += 1
+    if Themed.adds % 300 == 0 then
+        task.defer(function()
+            for _, t in ipairs({Themed.grads, Themed.strokes, Themed.onAccent, Themed.scrolls}) do
+                for o in pairs(t) do
+                    if o.Parent == nil then t[o] = nil end
+                end
+            end
+        end)
+    end
+end
+
+local function themedGradient(rot, reverse)
+    local g = Instance.new("UIGradient")
+    g.Rotation = rot or 0
+    g.Color = reverse and ColorSequence.new(Theme.Accent2, Theme.Accent) or ColorSequence.new(Theme.Accent, Theme.Accent2)
+    themedAdd(Themed.grads, g, reverse and "reverse" or "normal")
+    return g
+end
+
+local function applyTheme()
+    deriveTheme()
+    local seqN = ColorSequence.new(Theme.Accent, Theme.Accent2)
+    local seqR = ColorSequence.new(Theme.Accent2, Theme.Accent)
+    for g, mode in pairs(Themed.grads) do
+        if g.Parent then g.Color = (mode == "reverse") and seqR or seqN else Themed.grads[g] = nil end
+    end
+    for s in pairs(Themed.strokes) do
+        if s.Parent then s.Color = Theme.Stroke else Themed.strokes[s] = nil end
+    end
+    for t in pairs(Themed.onAccent) do
+        if t.Parent then t.TextColor3 = Theme.OnAccent else Themed.onAccent[t] = nil end
+    end
+    for sc in pairs(Themed.scrolls) do
+        if sc.Parent then sc.ScrollBarImageColor3 = Theme.Accent else Themed.scrolls[sc] = nil end
+    end
+    for _, fn in ipairs(Themed.hooks) do
+        local ok, err = pcall(fn)
+        if not ok then warn("[Balt] theme hook:", err) end
+    end
+end
+
 local UI = {}
 
 local function New(class, props, children)
@@ -1259,10 +1388,12 @@ end
 local function Corner(r) return New("UICorner", {CornerRadius = UDim.new(0, r or 8)}) end
 local function Round() return New("UICorner", {CornerRadius = UDim.new(1, 0)}) end
 local function Stroke(color, thick, transp)
-    return New("UIStroke", {
+    local s = New("UIStroke", {
         Color = color or Theme.Stroke, Thickness = thick or 1, Transparency = transp or 0,
         ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
     })
+    if color == nil or color == Theme.Stroke then themedAdd(Themed.strokes, s) end
+    return s
 end
 local function Pad(l, r, t, b)
     return New("UIPadding", {
@@ -1312,7 +1443,9 @@ local function Scroll(props, children)
         VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
     }
     for k, v in pairs(props) do base[k] = v end
-    return New("ScrollingFrame", base, children)
+    local sc = New("ScrollingFrame", base, children)
+    themedAdd(Themed.scrolls, sc)
+    return sc
 end
 
 -- style: "accent" | "ghost" | "danger"
@@ -1333,9 +1466,11 @@ local function Button(props, style)
         idle, hover = Theme.Panel2, Theme.Hover
     end
     base.BackgroundColor3 = idle
+    if style == "accent" then base.TextColor3 = Theme.OnAccent end
     local btn = New("TextButton", base, {Corner(8)})
     if style == "accent" then
-        Gradient(Theme.Accent, Theme.Accent2, 0).Parent = btn
+        themedGradient(0).Parent = btn
+        themedAdd(Themed.onAccent, btn)
     else
         Stroke(style == "danger" and Theme.Danger or Theme.Stroke, 1, style == "danger" and 0.6 or 0.4).Parent = btn
     end
@@ -1469,24 +1604,54 @@ UI.Window = New("Frame", {
     Name = "Window", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Bg,
     BorderSizePixel = 0, ZIndex = 1, Parent = UI.Root,
 }, {
-    Corner(14), Stroke(Theme.Stroke, 1, 0.1),
+    Corner(14),
     New("UIGradient", {Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(200, 200, 216)), Rotation = 90}),
 })
+UI.WindowStroke = New("UIStroke", {
+    Color = Color3.new(1, 1, 1), Thickness = 1.2, Transparency = 0.4,
+    ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = UI.Window,
+})
+themedGradient(35).Parent = UI.WindowStroke
 
 -- верхняя панель
 UI.TopBar = New("Frame", {Name = "TopBar", Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1, Parent = UI.Window})
-do
-    local logo = New("Frame", {
-        Size = UDim2.fromOffset(32, 32), Position = UDim2.new(0, 14, 0.5, -16),
-        BackgroundColor3 = Color3.new(1, 1, 1), Parent = UI.TopBar,
-    }, {Corner(10), Gradient(Theme.Accent, Theme.Accent2, 45)})
-    Label({Text = "B", Font = Enum.Font.GothamBlack, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1), Parent = logo})
-    Label({Text = "BALT", Font = Enum.Font.GothamBlack, TextSize = 15, Position = UDim2.fromOffset(56, 10), Size = UDim2.fromOffset(110, 16), Parent = UI.TopBar})
-    Label({Text = "animation hub", TextSize = 11, TextColor3 = Theme.SubText, Position = UDim2.fromOffset(56, 27), Size = UDim2.fromOffset(110, 14), Parent = UI.TopBar})
+-- логотип: "кристалл" из вложенных ромбов в цветах темы
+local function makeMark(parent, size, props)
+    local holder = New("Frame", {Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1, Parent = parent})
+    for k, v in pairs(props or {}) do holder[k] = v end
+    local side = math.floor(size * 0.7 + 0.5)
+    local outer = New("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(side, side),
+        Rotation = 45, BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = holder,
+    }, {Corner(math.max(3, math.floor(side * 0.26)))})
+    themedGradient(0).Parent = outer
+    local inset = math.max(3, math.floor(side * 0.2))
+    local inner = New("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, -inset * 2, 1, -inset * 2),
+        BackgroundColor3 = Theme.Bg, BorderSizePixel = 0, Parent = outer,
+    }, {Corner(math.max(2, math.floor(side * 0.16)))})
+    local core = New("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(0.46, 0.46),
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = inner,
+    }, {Corner(math.max(2, math.floor(side * 0.08)))})
+    themedGradient(180).Parent = core
+    return holder, outer
 end
 
-local TABS = {"Animation", "Creator", "Configs"}
-local TAB_W = 108
+do
+    UI.LogoGlow = New("ImageLabel", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 31, 0.5, 0), Size = UDim2.fromOffset(60, 60),
+        BackgroundTransparency = 1, Image = SHADOW_IMG, ImageColor3 = Theme.Accent, ImageTransparency = 0.72,
+        ScaleType = Enum.ScaleType.Stretch, Parent = UI.TopBar,
+    })
+    local _, outer = makeMark(UI.TopBar, 32, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 31, 0.5, 0)})
+    UI.LogoMark = outer
+    Label({Text = "BALT", Font = Enum.Font.GothamBlack, TextSize = 15, Position = UDim2.fromOffset(56, 10), Size = UDim2.fromOffset(90, 16), Parent = UI.TopBar})
+    Label({Text = "animation hub", TextSize = 11, TextColor3 = Theme.SubText, Position = UDim2.fromOffset(56, 27), Size = UDim2.fromOffset(90, 14), Parent = UI.TopBar})
+end
+
+local TABS = {"Animation", "Creator", "Configs", "Themes"}
+local TAB_W = 94
 UI.TabBar = New("Frame", {
     AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
     Size = UDim2.fromOffset(TAB_W * #TABS + 8, 36), BackgroundColor3 = Theme.Panel, Parent = UI.TopBar,
@@ -1494,7 +1659,7 @@ UI.TabBar = New("Frame", {
 UI.TabIndicator = New("Frame", {
     Size = UDim2.fromOffset(TAB_W, 28), Position = UDim2.fromOffset(4, 4),
     BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 1, Parent = UI.TabBar,
-}, {Corner(8), Gradient(Theme.Accent, Theme.Accent2, 0)})
+}, {Corner(8), themedGradient(0)})
 UI.TabButtons = {}
 for i, name in ipairs(TABS) do
     UI.TabButtons[name] = New("TextButton", {
@@ -1506,17 +1671,17 @@ end
 
 UI.HideBtn = Button({Text = "–", TextSize = 18, Size = UDim2.fromOffset(32, 32), Position = UDim2.new(1, -46, 0.5, -16), Parent = UI.TopBar}, "ghost")
 
-New("Frame", {
-    Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 52), BackgroundColor3 = Color3.new(1, 1, 1),
-    BorderSizePixel = 0, Parent = UI.Window,
-}, {
-    New("UIGradient", {
-        Color = ColorSequence.new(Theme.Accent, Theme.Accent2),
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.35), NumberSequenceKeypoint.new(1, 1),
-        }),
-    }),
-})
+do
+    local divider = New("Frame", {
+        Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 52), BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0, Parent = UI.Window,
+    })
+    local g = themedGradient(0)
+    g.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.35), NumberSequenceKeypoint.new(1, 1),
+    })
+    g.Parent = divider
+end
 
 UI.Content = New("Frame", {
     Name = "Content", Position = UDim2.fromOffset(14, 64), Size = UDim2.new(1, -28, 1, -64 - 38),
@@ -1531,7 +1696,7 @@ UI.StatusText = Label({
     Size = UDim2.new(1, -230, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, Parent = UI.Footer,
 })
 Label({
-    Text = "RightShift  —  show / hide", TextSize = 11, TextColor3 = Theme.Muted,
+    Text = "Version: 1.7", TextSize = 11, TextColor3 = Theme.Muted,
     TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(1, -210, 0, 0), Size = UDim2.new(0, 210, 1, 0), Parent = UI.Footer,
 })
 
@@ -1570,7 +1735,7 @@ local function selectTab(name)
     currentTab = name
     for i, n in ipairs(TABS) do
         local active = n == name
-        Tween(UI.TabButtons[n], 0.2, {TextColor3 = active and Theme.Text or Theme.SubText})
+        Tween(UI.TabButtons[n], 0.2, {TextColor3 = active and Theme.OnAccent or Theme.SubText})
         local page = UI.Pages[n]
         if active then
             Tween(UI.TabIndicator, 0.32, {Position = UDim2.fromOffset(4 + (i - 1) * TAB_W, 4)})
@@ -1604,7 +1769,7 @@ UI.CountLabel = Label({
 })
 UI.AnimScroll = Scroll({Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 1, -40), Parent = UI.AnimLeft}, {
     New("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 0, 38), CellPadding = UDim2.fromOffset(8, 6), SortOrder = Enum.SortOrder.LayoutOrder}),
-    New("UIPadding", {PaddingRight = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4)}),
+    New("UIPadding", {PaddingLeft = UDim.new(0, 2), PaddingTop = UDim.new(0, 2), PaddingRight = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4)}),
 })
 UI.AnimEmpty = Label({
     Text = "Nothing found", TextSize = 13, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Center,
@@ -1706,7 +1871,7 @@ UI.SearchBox:GetPropertyChangedSignal("Text"):Connect(function() applyFilter(tru
 
 -- боковая панель: категории + текущие анимации по слотам
 UI.Side = Panel({Position = UDim2.new(1, -SIDEBAR_W, 0, 0), Size = UDim2.new(0, SIDEBAR_W, 1, 0), Parent = AnimPage})
-UI.SideList = Scroll({Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 1, -52), ScrollBarThickness = 2, Parent = UI.Side}, {List(nil, 2)})
+UI.SideList = Scroll({Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 1, -52), ScrollBarThickness = 2, Parent = UI.Side}, {List(nil, 2), Pad(2, 2, 2, 2)})
 UI.SideRows = {}
 
 local function setCategory(cat)
@@ -1728,7 +1893,7 @@ local function makeSideRow(cat, title, order)
     }, {Corner(7)})
     local st = Stroke(color, 1, 1)
     st.Parent = btn
-    New("Frame", {Size = UDim2.fromOffset(3, 12), Position = UDim2.new(0, 7, 0.5, -6), BackgroundColor3 = color, BorderSizePixel = 0, Parent = btn}, {Round()})
+    local bar = New("Frame", {Size = UDim2.fromOffset(3, 12), Position = UDim2.new(0, 7, 0.5, -6), BackgroundColor3 = color, BorderSizePixel = 0, Parent = btn}, {Round()})
     local titleL = Label({Text = title, Font = Enum.Font.GothamBold, TextSize = 12, Position = UDim2.fromOffset(17, 0), Size = UDim2.new(0, 64, 1, 0), Parent = btn})
     local valueL = Label({
         Text = "", TextSize = 11, TextColor3 = Theme.SubText, Position = UDim2.fromOffset(82, 0),
@@ -1737,7 +1902,7 @@ local function makeSideRow(cat, title, order)
     btn.MouseEnter:Connect(function() if currentCategory ~= cat then Tween(btn, 0.12, {BackgroundTransparency = 0.5}) end end)
     btn.MouseLeave:Connect(function() if currentCategory ~= cat then Tween(btn, 0.12, {BackgroundTransparency = 1}) end end)
     btn.MouseButton1Click:Connect(function() setCategory(cat) end)
-    UI.SideRows[cat] = {button = btn, stroke = st, title = titleL, value = valueL}
+    UI.SideRows[cat] = {button = btn, stroke = st, title = titleL, value = valueL, bar = bar}
 end
 
 makeSideRow("All", "All", 0)
@@ -1964,7 +2129,7 @@ Label({Text = "Configs", Font = Enum.Font.GothamBold, TextSize = 15, Size = UDim
 UI.CfgCount = Label({Text = "", TextSize = 11, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(1, -80, 0, 0), Size = UDim2.new(0, 80, 0, 18), Parent = UI.CfgLeft})
 UI.CfgNameBox = Input(UI.CfgLeft, {PlaceholderText = "New config name", Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, -78, 0, 32)})
 UI.CfgSaveBtn = Button({Text = "Save", Position = UDim2.new(1, -70, 0, 26), Size = UDim2.new(0, 70, 0, 32), Parent = UI.CfgLeft}, "accent")
-UI.CfgScroll = Scroll({Position = UDim2.fromOffset(0, 66), Size = UDim2.new(1, 0, 1, -66 - 40), Parent = UI.CfgLeft}, {List(nil, 6)})
+UI.CfgScroll = Scroll({Position = UDim2.fromOffset(0, 66), Size = UDim2.new(1, 0, 1, -66 - 40), Parent = UI.CfgLeft}, {List(nil, 6), Pad(2, 3, 2, 2)})
 UI.CfgEmpty = Label({
     Text = "No configs yet.\nPick animations and press Save.", TextSize = 12, TextColor3 = Theme.Muted, TextWrapped = true,
     TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromOffset(0, 80), Size = UDim2.new(1, 0, 0, 40), Visible = false, Parent = UI.CfgLeft,
@@ -2058,7 +2223,7 @@ refreshConfigList = function()
     for i, name in ipairs(names) do
         local cfg = Configs.list[name]
         local btn = New("TextButton", {
-            AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Panel2, Size = UDim2.new(1, -4, 0, 46),
+            AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Panel2, Size = UDim2.new(1, 0, 0, 46),
             LayoutOrder = i, Parent = UI.CfgScroll,
         }, {Corner(8)})
         local stroke = Stroke(Theme.Stroke, 1, 0.6)
@@ -2197,6 +2362,231 @@ end)
 
 tabCallbacks.Configs = function() refreshConfigList() end
 
+-- =====================================================================
+--                            TAB: THEMES
+-- =====================================================================
+local ThemesPage = makePage("Themes")
+UI.ThemeCards = {}
+local refreshThemeCards
+
+local function selectThemePreset(name)
+    ThemeState.preset = name
+    applyTheme()
+    saveTheme()
+    setStatus("Theme: " .. name, "info")
+end
+
+-- левая колонка: пресеты
+UI.PresetPanel = Panel({Size = UDim2.new(0.5, -5, 1, 0), Parent = ThemesPage}, {Pad(12, 12, 12, 12)})
+Label({Text = "Presets", Font = Enum.Font.GothamBold, TextSize = 15, Size = UDim2.new(1, -80, 0, 18), Parent = UI.PresetPanel})
+Label({
+    Text = (#THEME_PRESETS + 1) .. " themes", TextSize = 11, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Right,
+    Position = UDim2.new(1, -80, 0, 0), Size = UDim2.new(0, 80, 0, 18), Parent = UI.PresetPanel,
+})
+UI.PresetScroll = Scroll({Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, 0, 1, -26), Parent = UI.PresetPanel}, {
+    Pad(2, 2, 2, 2),
+    New("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 0, 38), CellPadding = UDim2.fromOffset(8, 6), SortOrder = Enum.SortOrder.LayoutOrder}),
+})
+
+local function makeThemeCard(name, c1, c2, order)
+    local btn = New("TextButton", {AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Panel2, LayoutOrder = order, Parent = UI.PresetScroll}, {Corner(8)})
+    local st = Stroke(nil, 1, 0.5)
+    st.Parent = btn
+    local sw = New("Frame", {Position = UDim2.new(0, 8, 0.5, -10), Size = UDim2.fromOffset(34, 20), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = btn}, {Corner(6)})
+    local g = New("UIGradient", {Color = ColorSequence.new(c1, c2), Parent = sw})
+    Label({Text = name, Font = Enum.Font.GothamBold, TextSize = 12, Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -72, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, Parent = btn})
+    local check = New("Frame", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(8, 8),
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Visible = false, Parent = btn,
+    }, {Round()})
+    themedGradient(0).Parent = check
+    btn.MouseEnter:Connect(function()
+        if ThemeState.preset ~= name then Tween(btn, 0.12, {BackgroundColor3 = Theme.Hover}) end
+    end)
+    btn.MouseLeave:Connect(function() refreshThemeCards() end)
+    btn.MouseButton1Click:Connect(function() selectThemePreset(name) end)
+    UI.ThemeCards[name] = {button = btn, stroke = st, grad = g, check = check}
+end
+
+for i, p in ipairs(THEME_PRESETS) do makeThemeCard(p.name, p.c1, p.c2, i) end
+makeThemeCard("Custom", ThemeState.custom1, ThemeState.custom2, #THEME_PRESETS + 1)
+
+refreshThemeCards = function()
+    for name, card in pairs(UI.ThemeCards) do
+        local active = name == ThemeState.preset
+        card.stroke.Color = active and Theme.Accent or Theme.Stroke
+        card.stroke.Transparency = active and 0 or 0.5
+        card.button.BackgroundColor3 = active and Theme.Accent:Lerp(Theme.Panel2, 0.84) or Theme.Panel2
+        card.check.Visible = active
+    end
+    UI.ThemeCards.Custom.grad.Color = ColorSequence.new(ThemeState.custom1, ThemeState.custom2)
+end
+
+-- правая колонка: свой градиент
+UI.CustomPanel = Panel({Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), Parent = ThemesPage}, {Pad(12, 12, 12, 12)})
+Label({Text = "Custom theme", Font = Enum.Font.GothamBold, TextSize = 15, Size = UDim2.new(1, -70, 0, 18), Parent = UI.CustomPanel})
+UI.SwapBtn = Button({Text = "Swap", TextSize = 11, Position = UDim2.new(1, -58, 0, -2), Size = UDim2.fromOffset(58, 22), Parent = UI.CustomPanel}, "ghost")
+UI.CustomPreview = New("Frame", {Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = UI.CustomPanel}, {Corner(8)})
+UI.CustomPreviewGrad = New("UIGradient", {Parent = UI.CustomPreview})
+UI.CustomPreviewText = Label({Text = "Custom preview", Font = Enum.Font.GothamBold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1), Parent = UI.CustomPreview})
+Label({
+    Text = "Drag the sliders or type a HEX color — applies instantly.", TextSize = 11, TextColor3 = Theme.Muted,
+    TextWrapped = true, Position = UDim2.fromOffset(0, 270), Size = UDim2.new(1, 0, 0, 26), Parent = UI.CustomPanel,
+})
+
+local function updateCustomPreview()
+    UI.CustomPreviewGrad.Color = ColorSequence.new(ThemeState.custom1, ThemeState.custom2)
+    UI.CustomPreviewText.TextColor3 = textOn(ThemeState.custom1, ThemeState.custom2)
+end
+updateCustomPreview()
+
+local themeApplyQueued, themeSaveToken = false, 0
+local function onCustomChanged()
+    ThemeState.preset = "Custom"
+    updateCustomPreview()
+    if UI.ThemeCards.Custom then UI.ThemeCards.Custom.grad.Color = ColorSequence.new(ThemeState.custom1, ThemeState.custom2) end
+    if not themeApplyQueued then
+        themeApplyQueued = true
+        task.delay(0.06, function()
+            themeApplyQueued = false
+            applyTheme()
+        end)
+    end
+    themeSaveToken += 1
+    local my = themeSaveToken
+    task.delay(0.6, function()
+        if my == themeSaveToken then saveTheme() end
+    end)
+end
+
+-- слайдеры (один общий обработчик перетаскивания)
+local HUE_SEQ = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromHSV(0, 1, 1)),
+    ColorSequenceKeypoint.new(1 / 6, Color3.fromHSV(1 / 6, 1, 1)),
+    ColorSequenceKeypoint.new(2 / 6, Color3.fromHSV(2 / 6, 1, 1)),
+    ColorSequenceKeypoint.new(3 / 6, Color3.fromHSV(3 / 6, 1, 1)),
+    ColorSequenceKeypoint.new(4 / 6, Color3.fromHSV(4 / 6, 1, 1)),
+    ColorSequenceKeypoint.new(5 / 6, Color3.fromHSV(5 / 6, 1, 1)),
+    ColorSequenceKeypoint.new(1, Color3.fromHSV(1, 1, 1)),
+})
+local activeSlider = nil
+track(UserInputService.InputChanged:Connect(function(input)
+    if activeSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        activeSlider.update(input.Position.X)
+    end
+end))
+track(UserInputService.InputEnded:Connect(function(input)
+    if activeSlider and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+        activeSlider = nil
+    end
+end))
+
+local function makeSlider(parent, y, letter, onChange)
+    local row = New("Frame", {Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, Parent = parent})
+    Label({Text = letter, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.SubText, Size = UDim2.new(0, 14, 1, 0), Parent = row})
+    local bar = New("TextButton", {
+        AutoButtonColor = false, Text = "", Position = UDim2.new(0, 22, 0.5, -5), Size = UDim2.new(1, -30, 0, 10),
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = row,
+    }, {Round()})
+    local grad = New("UIGradient", {Parent = bar})
+    Stroke(Color3.new(0, 0, 0), 1, 0.6).Parent = bar
+    local knob = New("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(14, 14),
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = bar,
+    }, {Round(), Stroke(Theme.Bg, 2, 0)})
+    local s = {value = 0, grad = grad}
+    function s.set(v)
+        s.value = math.clamp(v, 0, 1)
+        knob.Position = UDim2.new(s.value, 0, 0.5, 0)
+    end
+    function s.update(x)
+        local w = bar.AbsoluteSize.X
+        if w <= 0 then return end
+        s.set((x - bar.AbsolutePosition.X) / w)
+        onChange(s.value)
+    end
+    bar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            activeSlider = s
+            s.update(input.Position.X)
+        end
+    end)
+    return s
+end
+
+local function makeColorEditor(y, title, key)
+    local p = UI.CustomPanel
+    local swatch = New("Frame", {Position = UDim2.fromOffset(0, y), Size = UDim2.fromOffset(24, 24), BackgroundColor3 = ThemeState[key], BorderSizePixel = 0, Parent = p}, {Corner(6), Stroke(Color3.new(1, 1, 1), 1, 0.8)})
+    Label({Text = title, Font = Enum.Font.GothamBold, TextSize = 12, Position = UDim2.fromOffset(32, y), Size = UDim2.new(1, -130, 0, 24), Parent = p})
+    local hexBox = Input(p, {PlaceholderText = "#RRGGBB", Position = UDim2.new(1, -92, 0, y), Size = UDim2.new(0, 92, 0, 24)})
+    hexBox.TextSize = 12
+    local ed = {h = 0, s = 0, v = 1}
+    local hS, sS, vS
+    local function visuals()
+        local c = ThemeState[key]
+        swatch.BackgroundColor3 = c
+        if not hexBox:IsFocused() then hexBox.Text = hexOf(c) end
+        sS.grad.Color = ColorSequence.new(Color3.fromHSV(ed.h, 0, ed.v), Color3.fromHSV(ed.h, 1, ed.v))
+        vS.grad.Color = ColorSequence.new(Color3.new(0, 0, 0), Color3.fromHSV(ed.h, ed.s, 1))
+    end
+    local function fromSliders()
+        ThemeState[key] = Color3.fromHSV(ed.h, ed.s, ed.v)
+        visuals()
+        onCustomChanged()
+    end
+    hS = makeSlider(p, y + 32, "H", function(v) ed.h = v; fromSliders() end)
+    sS = makeSlider(p, y + 52, "S", function(v) ed.s = v; fromSliders() end)
+    vS = makeSlider(p, y + 72, "V", function(v) ed.v = v; fromSliders() end)
+    hS.grad.Color = HUE_SEQ
+    function ed.load()
+        local h, s, v = ThemeState[key]:ToHSV()
+        ed.h, ed.s, ed.v = h, s, v
+        hS.set(h); sS.set(s); vS.set(v)
+        visuals()
+    end
+    hexBox.FocusLost:Connect(function()
+        local c = parseHex(hexBox.Text)
+        if c then
+            ThemeState[key] = c
+            ed.load()
+            onCustomChanged()
+        else
+            hexBox.Text = hexOf(ThemeState[key])
+        end
+    end)
+    ed.load()
+    return ed
+end
+
+UI.ColorEd1 = makeColorEditor(72, "Gradient color 1", "custom1")
+UI.ColorEd2 = makeColorEditor(172, "Gradient color 2", "custom2")
+
+UI.SwapBtn.MouseButton1Click:Connect(function()
+    ThemeState.custom1, ThemeState.custom2 = ThemeState.custom2, ThemeState.custom1
+    UI.ColorEd1.load()
+    UI.ColorEd2.load()
+    onCustomChanged()
+end)
+
+
+-- что ещё перекрасить при смене темы
+table.insert(Themed.hooks, function()
+    for n, b in pairs(UI.TabButtons) do
+        b.TextColor3 = (n == currentTab) and Theme.OnAccent or Theme.SubText
+    end
+    UI.SideRows.All.stroke.Color = Theme.Accent
+    UI.SideRows.All.bar.BackgroundColor3 = Theme.Accent
+    for _, e in ipairs(AnimEntries) do
+        e.active = nil
+        styleEntry(e)
+    end
+    setCreatorType(creatorType)
+    selectConfig(selectedConfig)
+    UI.LogoGlow.ImageColor3 = Theme.Accent
+    if UI.OpenGlow then UI.OpenGlow.ImageColor3 = Theme.Accent end
+    refreshThemeCards()
+end)
+
 onStateChanged = function()
     for _, e in ipairs(AnimEntries) do styleEntry(e) end
     updateSidebar()
@@ -2207,47 +2597,99 @@ end
 --                     КНОПКА ОТКРЫТИЯ + ПОКАЗ / СКРЫТИЕ
 -- =====================================================================
 local function openBaseScale() return math.clamp(baseScale, 0.8, 1.1) end
+local touchOnly = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
 
 UI.OpenHolder = New("Frame", {
-    Name = "OpenButton", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 52, 0.5, 0),
-    Size = UDim2.fromOffset(56, 56), BackgroundTransparency = 1, ZIndex = 20, Parent = gui,
+    Name = "OpenButton", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 56, 0.5, 0),
+    Size = UDim2.fromOffset(58, 58), BackgroundTransparency = 1, ZIndex = 20, Parent = gui,
 })
 UI.OpenScale = New("UIScale", {Scale = openBaseScale(), Parent = UI.OpenHolder})
-UI.OpenGlow = New("ImageLabel", {
-    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, 40, 1, 40),
-    BackgroundTransparency = 1, Image = SHADOW_IMG, ImageColor3 = Theme.Accent, ImageTransparency = 0.45,
-    ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(49, 49, 450, 450), ZIndex = 20, Parent = UI.OpenHolder,
+-- мягкая тень снизу
+New("ImageLabel", {
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 5), Size = UDim2.new(1, 30, 1, 30),
+    BackgroundTransparency = 1, Image = SHADOW_IMG, ImageColor3 = Color3.new(0, 0, 0), ImageTransparency = 0.35,
+    ScaleType = Enum.ScaleType.Stretch, ZIndex = 18, Parent = UI.OpenHolder,
 })
+-- цветное свечение (дышит)
+UI.OpenGlow = New("ImageLabel", {
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, 46, 1, 46),
+    BackgroundTransparency = 1, Image = SHADOW_IMG, ImageColor3 = Theme.Accent, ImageTransparency = 0.55,
+    ScaleType = Enum.ScaleType.Stretch, ZIndex = 19, Parent = UI.OpenHolder,
+})
+-- сама кнопка: тёмное "стекло" как у окна
 UI.OpenBtn = New("TextButton", {
-    Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), AutoButtonColor = false, Text = "",
+    Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Panel, AutoButtonColor = false, Text = "",
     ZIndex = 21, Parent = UI.OpenHolder,
-}, {Corner(17)})
-UI.OpenRing = Gradient(Theme.Accent, Theme.Accent2, 45)
-UI.OpenRing.Parent = UI.OpenBtn
-UI.OpenInner = New("Frame", {
-    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, -6, 1, -6),
-    BackgroundColor3 = Theme.Bg, BackgroundTransparency = 0.08, ZIndex = 22, Parent = UI.OpenBtn,
-}, {Corner(14)})
-UI.OpenIcon = Label({
-    Text = "B", Font = Enum.Font.GothamBlack, TextSize = 26, TextXAlignment = Enum.TextXAlignment.Center,
-    Size = UDim2.fromScale(1, 1), TextColor3 = Color3.new(1, 1, 1), ZIndex = 23, Parent = UI.OpenInner,
-}, {Gradient(Theme.Accent2, Theme.Accent, 90)})
-UI.OpenDot = New("Frame", {
-    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -5, 0, 5), Size = UDim2.fromOffset(12, 12),
-    BackgroundColor3 = Theme.Success, ZIndex = 24, Parent = UI.OpenHolder,
-}, {Round(), Stroke(Theme.Bg, 2, 0)})
-UI.OpenTip = Label({
-    Text = "Balt  ·  RShift", Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center,
-    AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(1, 12, 0.5, 0), Size = UDim2.fromOffset(104, 26),
-    BackgroundColor3 = Theme.Panel, BackgroundTransparency = 1, TextTransparency = 1, ZIndex = 25, Parent = UI.OpenHolder,
-}, {Corner(8)})
+}, {
+    Corner(18),
+    New("UIGradient", {Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(160, 160, 180)), Rotation = 90}),
+})
+-- обводка градиентом темы (медленно вращается)
+UI.OpenStroke = New("UIStroke", {
+    Color = Color3.new(1, 1, 1), Thickness = 1.6, Transparency = 0.05,
+    ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = UI.OpenBtn,
+})
+UI.OpenStrokeGrad = themedGradient(0)
+UI.OpenStrokeGrad.Parent = UI.OpenStroke
+-- блик сверху
+New("Frame", {
+    Position = UDim2.fromOffset(2, 2), Size = UDim2.new(1, -4, 0.55, 0), BackgroundColor3 = Color3.new(1, 1, 1),
+    BackgroundTransparency = 0, BorderSizePixel = 0, ZIndex = 22, Parent = UI.OpenBtn,
+}, {
+    Corner(16),
+    New("UIGradient", {Rotation = 90, Transparency = NumberSequence.new(0.9, 1)}),
+})
+-- логотип
+do
+    local _, outer = makeMark(UI.OpenBtn, 32, {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, -3), ZIndex = 23})
+    UI.OpenMark = outer
+end
+-- индикатор "меню открыто" (как в доке)
+UI.OpenIndicator = New("Frame", {
+    AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -6), Size = UDim2.fromOffset(18, 3),
+    BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 24, Parent = UI.OpenBtn,
+}, {Round()})
+themedGradient(0).Parent = UI.OpenIndicator
+
+-- подсказка справа
+UI.OpenTip = New("Frame", {
+    AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(1, 6, 0.5, 0), Size = UDim2.fromOffset(118, 30),
+    BackgroundColor3 = Theme.Panel, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 25, Visible = false, Parent = UI.OpenHolder,
+}, {Corner(9)})
+UI.OpenTipStroke = Stroke(nil, 1, 1)
+UI.OpenTipStroke.Parent = UI.OpenTip
+UI.OpenTipTitle = Label({Text = "BALT", Font = Enum.Font.GothamBlack, TextSize = 12, TextTransparency = 1, Position = UDim2.fromOffset(11, 0), Size = UDim2.new(0, 44, 1, 0), ZIndex = 26, Parent = UI.OpenTip})
+UI.OpenTipKey = Label({
+    Text = "RShift", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = Theme.SubText, TextTransparency = 1,
+    TextXAlignment = Enum.TextXAlignment.Center, BackgroundColor3 = Theme.Panel2, BackgroundTransparency = 1,
+    AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -7, 0.5, 0), Size = UDim2.fromOffset(52, 18), ZIndex = 26, Parent = UI.OpenTip,
+}, {Corner(5)})
+
+local tipToken = 0
+local function showTip(show)
+    if touchOnly then return end
+    tipToken += 1
+    local my = tipToken
+    if show then UI.OpenTip.Visible = true end
+    local t = 0.18
+    Tween(UI.OpenTip, t, {BackgroundTransparency = show and 0.05 or 1, Position = UDim2.new(1, show and 12 or 6, 0.5, 0)})
+    Tween(UI.OpenTipStroke, t, {Transparency = show and 0.2 or 1})
+    Tween(UI.OpenTipTitle, t, {TextTransparency = show and 0 or 1})
+    Tween(UI.OpenTipKey, t, {TextTransparency = show and 0 or 1, BackgroundTransparency = show and 0 or 1})
+    if not show then
+        task.delay(t, function()
+            if tipToken == my then UI.OpenTip.Visible = false end
+        end)
+    end
+end
 
 local windowOpen = true
 local winTween
+local markRot = 45
 local function setWindowOpen(open)
     windowOpen = open
     if winTween then winTween:Cancel() end
-    Tween(UI.OpenDot, 0.2, {BackgroundColor3 = open and Theme.Success or Theme.Muted})
+    Tween(UI.OpenIndicator, 0.3, {Size = UDim2.fromOffset(open and 18 or 6, 3), BackgroundTransparency = open and 0 or 0.4}, Enum.EasingStyle.Back)
     if open then
         UI.Root.Visible = true
         UI.RootScale.Scale = baseScale * 0.9
@@ -2261,20 +2703,28 @@ local function setWindowOpen(open)
 end
 local function toggleWindow()
     setWindowOpen(not windowOpen)
-    local s = openBaseScale()
-    UI.OpenScale.Scale = s * 0.88
-    Tween(UI.OpenScale, 0.35, {Scale = s}, Enum.EasingStyle.Back)
+    markRot += 90
+    Tween(UI.OpenMark, 0.55, {Rotation = markRot}, Enum.EasingStyle.Back)
 end
 
+local openHover = false
 UI.OpenBtn.MouseEnter:Connect(function()
-    Tween(UI.OpenScale, 0.2, {Scale = openBaseScale() * 1.07}, Enum.EasingStyle.Back)
-    Tween(UI.OpenGlow, 0.2, {ImageTransparency = 0.2})
-    Tween(UI.OpenTip, 0.2, {BackgroundTransparency = 0.1, TextTransparency = 0})
+    openHover = true
+    Tween(UI.OpenScale, 0.25, {Scale = openBaseScale() * 1.06}, Enum.EasingStyle.Back)
+    Tween(UI.OpenStroke, 0.2, {Thickness = 2.2})
+    showTip(true)
 end)
 UI.OpenBtn.MouseLeave:Connect(function()
-    Tween(UI.OpenScale, 0.2, {Scale = openBaseScale()})
-    Tween(UI.OpenGlow, 0.2, {ImageTransparency = 0.45})
-    Tween(UI.OpenTip, 0.2, {BackgroundTransparency = 1, TextTransparency = 1})
+    openHover = false
+    Tween(UI.OpenScale, 0.25, {Scale = openBaseScale()})
+    Tween(UI.OpenStroke, 0.2, {Thickness = 1.6})
+    showTip(false)
+end)
+UI.OpenBtn.MouseButton1Down:Connect(function()
+    Tween(UI.OpenScale, 0.1, {Scale = openBaseScale() * 0.93})
+end)
+UI.OpenBtn.MouseButton1Up:Connect(function()
+    Tween(UI.OpenScale, 0.3, {Scale = openBaseScale() * (openHover and 1.06 or 1)}, Enum.EasingStyle.Back)
 end)
 
 makeDraggable(UI.OpenBtn, UI.OpenHolder, toggleWindow)
@@ -2286,9 +2736,14 @@ track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if input.KeyCode == Enum.KeyCode.RightShift then toggleWindow() end
 end))
 
--- плавно вращающийся градиент на кнопке
-track(RunService.Heartbeat:Connect(function()
-    UI.OpenRing.Rotation = (os.clock() * 50) % 360
+-- вращение обводки + "дыхание" свечения
+local glowCur = 0.55
+track(RunService.Heartbeat:Connect(function(dt)
+    local t = os.clock()
+    UI.OpenStrokeGrad.Rotation = (t * 60) % 360
+    local target = openHover and 0.22 or 0.55
+    glowCur += (target - glowCur) * math.min(1, dt * 8)
+    UI.OpenGlow.ImageTransparency = math.clamp(glowCur + math.sin(t * 2.2) * 0.07, 0, 1)
 end))
 
 track(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
@@ -2405,6 +2860,7 @@ end
 -- старт
 selectTab("Animation")
 setCategory("All")
+refreshThemeCards()
 updateSidebar()
 setWindowOpen(true)
 
