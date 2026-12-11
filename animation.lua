@@ -1,8 +1,9 @@
+local BaltOk, BaltErr = pcall(function()
 
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
 
-pcall(function()
-
-if not game.Players.LocalPlayer.Character or game.Players.LocalPlayer.Character:WaitForChild("Humanoid").RigType ~= Enum.HumanoidRigType.R15 then 
+if not LocalPlayer.Character or LocalPlayer.Character:WaitForChild("Humanoid").RigType ~= Enum.HumanoidRigType.R15 then
     game.StarterGui:SetCore("SendNotification", {Title = "R6", Text = "You're on R6, bro. Change to R15!", Duration = 60})
     return
 end
@@ -10,20 +11,33 @@ end
 local st = os.clock()
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
-local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 local camera = workspace.CurrentCamera
 
 cloneref = cloneref or function(o) return o end
-local BaltGui = cloneref(game:GetService("CoreGui")) or game:GetService("CoreGui") or game.Players.LocalPlayer:WaitForChild("PlayerGui")
+local BaltGui = cloneref(game:GetService("CoreGui")) or game:GetService("CoreGui")
 
+-- если Balt уже запущен - аккуратно выгружаем старую копию (GUI, циклы, коннекты)
+local genv = (getgenv and getgenv()) or _G
+if type(genv.BaltUnload) == "function" then
+    pcall(genv.BaltUnload)
+    task.wait()
+end
+local running = true
+local connections = {}
+local function track(conn)
+    table.insert(connections, conn)
+    return conn
+end
 
 local Notifbro = {}
-function Notify(titletxt, text, time)
+local function Notify(titletxt, text, time)
     -- прочие уведомления отключены
 end
 
 -- уведомление о смене анимации (единственное активное)
-function NotifyAnim(titletxt, text, time)
+local function NotifyAnim(titletxt, text, time)
     coroutine.wrap(function()
         local GUI = Instance.new("ScreenGui")
         local Main = Instance.new("Frame", GUI)
@@ -99,341 +113,654 @@ function NotifyAnim(titletxt, text, time)
     end)()
 end
 
-task.wait(0.1)
+-- =====================================================================
+--                         КОНСТАНТЫ И УТИЛИТЫ
+-- =====================================================================
+local ANIM_PREFIX = "http://www.roblox.com/asset/?id="
+local STATE_FILE = "BaltAnimation.json"
+local CONFIGS_FILE = "BaltConfigs.json"
+local DB_FILE = "GreyLikesToSmellUrFeet.json"
+local VOTE_PLACE = 7041939546
 
-local guiName = "BaltVerificator"
-if BaltGui:FindFirstChild(guiName) then
-    Notify("Error","Script Already Executed", 1)
-    return
+-- порядок слотов: idle, walk, run, jump, fall, climb, swim, swim idle
+local ANIM_TYPES = {"Idle", "Walk", "Run", "Jump", "Fall", "Climb", "Swim", "SwimIdle"}
+local TYPE_LABEL = {
+    Idle = "Idle", Walk = "Walk", Run = "Run", Jump = "Jump", Fall = "Fall",
+    Climb = "Climb", Swim = "Swim", SwimIdle = "Swim Idle",
+    Emote = "Emote", Donate = "Donate", All = "All", Extra = "Extra",
+}
+local SLOTS = {
+    Idle     = {set = "idle",     anims = {"Animation1", "Animation2"}, refresh = "default"},
+    Walk     = {set = "walk",     anims = {"WalkAnim"},                 refresh = "default"},
+    Run      = {set = "run",      anims = {"RunAnim"},                  refresh = "default"},
+    Jump     = {set = "jump",     anims = {"JumpAnim"},                 refresh = "default"},
+    Fall     = {set = "fall",     anims = {"FallAnim"},                 refresh = "default"},
+    Climb    = {set = "climb",    anims = {"ClimbAnim"},                refresh = "climb"},
+    Swim     = {set = "swim",     anims = {"Swim"},                     refresh = "swim"},
+    SwimIdle = {set = "swimidle", anims = {"SwimIdle"},                 refresh = "swim"},
+}
+local TYPE_ORDER = {Emote = 20, Donate = 21}
+for i, t in ipairs(ANIM_TYPES) do TYPE_ORDER[t] = i end
+
+local Util = {}
+
+function Util.read(path)
+    if not (isfile and readfile) then return nil end
+    local ok, res = pcall(function()
+        if isfile(path) then return readfile(path) end
+        return nil
+    end)
+    if ok then return res end
+    return nil
 end
 
+function Util.write(path, data)
+    if not writefile or type(data) ~= "string" then return false end
+    return (pcall(writefile, path, data))
+end
 
--- ==================== Balt: мгновенные анимации ====================
--- Применяет сохранённые анимации сразу после инжекта (за долю секунды),
--- мгновенно восстанавливает их после респавна (без фриза персонажа,
--- без звуков воды, ходьба не блокируется) и следит, чтобы они
--- не пропадали, пока скрипт запущен.
-local CONFIG_FILE = "BaltAnimation.json"
-local lastAnimations = {}
+function Util.decode(str)
+    if type(str) ~= "string" or str == "" then return nil end
+    local ok, res = pcall(function() return HttpService:JSONDecode(str) end)
+    if ok then return res end
+    return nil
+end
 
--- Быстрое применение всех сохранённых анимаций за один кадр:
--- никаких freeze/unfreeze, никаких wait'ов и никаких смен состояния Swimming.
-local function applyAnimationsInstant(character)
-    character = character or Players.LocalPlayer.Character
+function Util.encode(tbl)
+    local ok, res = pcall(function() return HttpService:JSONEncode(tbl) end)
+    if ok then return res end
+    return nil
+end
+
+function Util.copy(v)
+    if type(v) ~= "table" then return v end
+    local t = {}
+    for k, x in pairs(v) do t[k] = Util.copy(x) end
+    return t
+end
+
+function Util.trim(s)
+    return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- "rbxassetid://123", "123", 123 -> "123"
+function Util.cleanId(v)
+    if type(v) == "number" then
+        if v ~= v or v < 0 then return nil end
+        return string.format("%.0f", v)
+    elseif type(v) == "string" then
+        return v:match("%d+")
+    end
+    return nil
+end
+
+function Util.firstId(v)
+    if type(v) == "table" then return Util.cleanId(v[1]) end
+    return Util.cleanId(v)
+end
+
+-- Idle -> {"id1", "id2"}, остальные слоты -> "id"
+function Util.normalizeSlot(animType, v)
+    if v == nil then return nil end
+    if animType == "Idle" then
+        local a, b
+        if type(v) == "table" then
+            a, b = Util.cleanId(v[1]), Util.cleanId(v[2])
+        else
+            a = Util.cleanId(v)
+        end
+        if not a then return nil end
+        return {a, b or a}
+    end
+    if type(v) == "table" then v = v[1] end
+    return Util.cleanId(v)
+end
+
+function Util.normalizeAnims(src)
+    local out = {}
+    if type(src) ~= "table" then return out end
+    for _, t in ipairs(ANIM_TYPES) do
+        out[t] = Util.normalizeSlot(t, src[t])
+    end
+    return out
+end
+
+function Util.sameSlot(a, b)
+    if a == nil or b == nil then return a == nil and b == nil end
+    local ta = type(a) == "table" and a or {a}
+    local tb = type(b) == "table" and b or {b}
+    local a1, b1 = Util.cleanId(ta[1]), Util.cleanId(tb[1])
+    if a1 ~= b1 then return false end
+    return (Util.cleanId(ta[2]) or a1) == (Util.cleanId(tb[2]) or b1)
+end
+
+function Util.countSlots(anims)
+    local n = 0
+    if type(anims) ~= "table" then return 0 end
+    for _, t in ipairs(ANIM_TYPES) do
+        if anims[t] ~= nil then n += 1 end
+    end
+    return n
+end
+
+function Util.allowedName(name)
+    return not name:find("[VOTE]", 1, true) or game.PlaceId == VOTE_PLACE
+end
+
+-- =====================================================================
+--                    СОСТОЯНИЕ И МГНОВЕННОЕ ПРИМЕНЕНИЕ
+-- =====================================================================
+local lastAnimations = {}   -- [slot] = "id" | {"id1","id2"}
+local lastNames = {}        -- [slot] = отображаемое имя анимации
+-- [slot] = {"url1", ...} дефолтные id персонажа (для отката). Переживают перезапуск скрипта в той же сессии
+local defaultIds = type(genv.BaltDefaults) == "table" and genv.BaltDefaults or {}
+genv.BaltDefaults = defaultIds
+local Animations            -- база анимаций (загружается ниже)
+local fileAnimations = {}
+
+local function saveState()
+    local data = {}
+    for _, t in ipairs(ANIM_TYPES) do data[t] = lastAnimations[t] end
+    data._names = lastNames
+    Util.write(STATE_FILE, Util.encode(data))
+end
+
+local function resolveName(t, v)
+    if v == nil or type(Animations) ~= "table" or type(Animations[t]) ~= "table" then return nil end
+    for name, data in pairs(Animations[t]) do
+        if Util.sameSlot(data, v) then return name end
+    end
+    local id = Util.firstId(v)
+    for name, data in pairs(Animations[t]) do
+        if Util.firstId(data) == id then return name end
+    end
+    return nil
+end
+
+local function slotName(t)
+    local v = lastAnimations[t]
+    if v == nil then return nil end
+    return lastNames[t] or resolveName(t, v) or ("ID " .. tostring(Util.firstId(v)))
+end
+
+local function captureDefaults(character, force)
+    character = character or LocalPlayer.Character
+    local Animate = character and character:FindFirstChild("Animate")
+    if not Animate then return end
+    for t, slot in pairs(SLOTS) do
+        if force or defaultIds[t] == nil then
+            local set = Animate:FindFirstChild(slot.set)
+            if set then
+                local ids = {}
+                for i, animName in ipairs(slot.anims) do
+                    local a = set:FindFirstChild(animName)
+                    if a and a:IsA("Animation") then ids[i] = a.AnimationId end
+                end
+                if ids[1] then defaultIds[t] = ids end
+            end
+        end
+    end
+end
+
+-- Применяет все слоты за один кадр: без freeze, без wait'ов и без состояния Swimming.
+-- restoreDefaults = true -> пустые слоты возвращаются к стандартным анимациям персонажа.
+local function applyAnimationsInstant(character, restoreDefaults)
+    character = character or LocalPlayer.Character
     if not character then return false end
     local Animate = character:FindFirstChild("Animate")
     if not Animate then return false end
     local Hum = character:FindFirstChildOfClass("Humanoid") or character:FindFirstChildOfClass("AnimationController")
 
-    -- сброс leftover-статуса после смерти/респавна (иначе тело "наполовину" в анимации)
     if Hum and Hum:IsA("Humanoid") then
-        pcall(function()
-            Hum.PlatformStand = false
-        end)
+        pcall(function() Hum.PlatformStand = false end)
     end
-    -- останавливаем все играющие треки, чтобы дефолтные не конфликтовали с новыми
-    if Hum and Hum.GetPlayingAnimationTracks then
+    if Hum then
         pcall(function()
-            for _, track in ipairs(Hum:GetPlayingAnimationTracks()) do
-                track:Stop(0)
-            end
+            for _, tr in ipairs(Hum:GetPlayingAnimationTracks()) do tr:Stop(0) end
         end)
     end
 
     local applied = false
-    pcall(function()
-        local function setId(animSetName, animName, id)
-            if id == nil then return end
-            local set = Animate:FindFirstChild(animSetName)
-            if not set then return end
-            local anim = set:FindFirstChild(animName)
-            if not anim then return end
-            anim.AnimationId = "http://www.roblox.com/asset/?id=" .. tostring(id)
-            applied = true
+    for _, t in ipairs(ANIM_TYPES) do
+        local slot = SLOTS[t]
+        local set = Animate:FindFirstChild(slot.set)
+        if set then
+            local value = lastAnimations[t]
+            local ids
+            if value ~= nil then
+                ids = type(value) == "table" and value or {value}
+            elseif restoreDefaults and defaultIds[t] then
+                ids = defaultIds[t]
+            end
+            if ids then
+                for i, animName in ipairs(slot.anims) do
+                    local anim = set:FindFirstChild(animName)
+                    local id = ids[i] or ids[1]
+                    if anim and id ~= nil then
+                        pcall(function()
+                            local s = tostring(id)
+                            anim.AnimationId = s:find("://", 1, true) and s or (ANIM_PREFIX .. s)
+                        end)
+                        applied = true
+                    end
+                end
+            end
         end
+    end
 
-        if type(lastAnimations.Idle) == "table" then
-            setId("idle", "Animation1", lastAnimations.Idle[1])
-            setId("idle", "Animation2", lastAnimations.Idle[2])
-        end
-        setId("walk", "WalkAnim", lastAnimations.Walk)
-        setId("run", "RunAnim", lastAnimations.Run)
-        setId("jump", "JumpAnim", lastAnimations.Jump)
-        setId("fall", "FallAnim", lastAnimations.Fall)
-        setId("climb", "ClimbAnim", lastAnimations.Climb)
-        setId("swim", "Swim", lastAnimations.Swim)
-        setId("swimidle", "SwimIdle", lastAnimations.SwimIdle)
-    end)
-
-    -- заставляем стандартный Animate подхватить новые id сразу же,
-    -- но БЕЗ PlatformStand/анкора и БЕЗ состояния Swimming:
-    -- персонаж остаётся управляемым и звуков воды нет
+    -- полный рефреш как в оригинале: GettingUp -> Freefall,
+    -- иначе другие игроки видят сломанную анимацию
     if applied and Hum then
         pcall(function()
-            -- полный рефреш как в оригинале: GettingUp -> Freefall,
-            -- иначе другие игроки видят сломанную анимацию
             Hum:ChangeState(Enum.HumanoidStateType.GettingUp)
             task.delay(0.05, function()
-                if Hum.Parent then
-                    Hum:ChangeState(Enum.HumanoidStateType.Freefall)
-                end
+                if Hum.Parent then Hum:ChangeState(Enum.HumanoidStateType.Freefall) end
             end)
         end)
     end
     return applied
 end
 
--- Загружаем сохранённый конфиг (старый MeWhenUrMom.json переносится один раз)
-do
-    local configData = nil
-    if isfile(CONFIG_FILE) then
-        local ok, decoded = pcall(function()
-            return HttpService:JSONDecode(readfile(CONFIG_FILE))
-        end)
-        if ok and type(decoded) == "table" then
-            configData = decoded
-        end
+-- =====================================================================
+--                         СИСТЕМА КОНФИГОВ
+-- =====================================================================
+local Configs = {list = {}, autoload = ""}
+
+function Configs.sanitize(name)
+    local s = Util.trim(name):gsub("%c", "")
+    local len = utf8.len(s)
+    if not len then
+        s = s:gsub("[\128-\255]", "")
+        len = #s
     end
-    if not configData and isfile("MeWhenUrMom.json") then
-        local ok, decoded = pcall(function()
-            return HttpService:JSONDecode(readfile("MeWhenUrMom.json"))
-        end)
-        if ok and type(decoded) == "table" then
-            configData = decoded
-            pcall(function()
-                writefile(CONFIG_FILE, readfile("MeWhenUrMom.json"))
-            end)
-        end
+    if len > 24 then
+        s = s:sub(1, utf8.offset(s, 25) - 1)
     end
-    if configData then
-        for key, value in pairs(configData) do
-            lastAnimations[key] = value
-        end
-    end
+    return Util.trim(s)
 end
 
--- применяем мгновенно прямо здесь, до построения GUI и загрузки базы
-if next(lastAnimations) then
-    if applyAnimationsInstant() then
-        Notify("Balt", "Animations applied instantly", 2)
-    end
-else
-    Notify("Balt", "No saved animations found", 3)
-end
-
--- респавн: применяем мгновенно, без фриза и звуков воды
-Players.LocalPlayer.CharacterAdded:Connect(function(character)
-    character:WaitForChild("Humanoid")
-    local animate = character:WaitForChild("Animate", 10)
-    if not animate then
-        Notify("Error", "Animate script not found after respawn!", 5)
-        return
-    end
-    applyAnimationsInstant(character)
-end)
-
--- watchdog: анимации не должны пропадать, пока Balt заинжектчен
-task.spawn(function()
-    while true do
-        task.wait(1)
-        if next(lastAnimations) then
-            local char = Players.LocalPlayer.Character
-            if char then
-                local Animate = char:FindFirstChild("Animate")
-                if Animate then
-                    local needsReapply = false
-                    pcall(function()
-                        local function checkId(animSetName, animName, expectedId)
-                            if expectedId == nil then return end
-                            local set = Animate:FindFirstChild(animSetName)
-                            local anim = set and set:FindFirstChild(animName)
-                            if anim and anim.AnimationId ~= "http://www.roblox.com/asset/?id=" .. tostring(expectedId) then
-                                needsReapply = true
-                            end
-                        end
-                        if type(lastAnimations.Idle) == "table" then
-                            checkId("idle", "Animation1", lastAnimations.Idle[1])
-                            checkId("idle", "Animation2", lastAnimations.Idle[2])
-                        end
-                        checkId("walk", "WalkAnim", lastAnimations.Walk)
-                        checkId("run", "RunAnim", lastAnimations.Run)
-                        checkId("jump", "JumpAnim", lastAnimations.Jump)
-                        checkId("fall", "FallAnim", lastAnimations.Fall)
-                        checkId("climb", "ClimbAnim", lastAnimations.Climb)
-                        checkId("swim", "Swim", lastAnimations.Swim)
-                        checkId("swimidle", "SwimIdle", lastAnimations.SwimIdle)
-                    end)
-                    if needsReapply then
-                        applyAnimationsInstant(char)
+function Configs.load()
+    Configs.list = {}
+    Configs.autoload = ""
+    local data = Util.decode(Util.read(CONFIGS_FILE))
+    if type(data) ~= "table" then return end
+    if type(data.configs) == "table" then
+        for name, cfg in pairs(data.configs) do
+            if type(name) == "string" and type(cfg) == "table" then
+                local names = {}
+                if type(cfg.names) == "table" then
+                    for _, t in ipairs(ANIM_TYPES) do
+                        if type(cfg.names[t]) == "string" then names[t] = cfg.names[t] end
                     end
+                end
+                Configs.list[name] = {
+                    anims = Util.normalizeAnims(cfg.anims),
+                    names = names,
+                    created = tonumber(cfg.created) or os.time(),
+                    updated = tonumber(cfg.updated) or os.time(),
+                }
+            end
+        end
+    end
+    if type(data.autoload) == "string" and Configs.list[data.autoload] then
+        Configs.autoload = data.autoload
+    end
+end
+
+function Configs.save()
+    return Util.write(CONFIGS_FILE, Util.encode({
+        version = 1,
+        autoload = Configs.autoload,
+        configs = Configs.list,
+    }))
+end
+
+function Configs.sortedNames()
+    local names = {}
+    for name in pairs(Configs.list) do table.insert(names, name) end
+    table.sort(names, function(a, b) return a:lower() < b:lower() end)
+    return names
+end
+
+function Configs.count()
+    local n = 0
+    for _ in pairs(Configs.list) do n += 1 end
+    return n
+end
+
+function Configs.uniqueName(base)
+    if not Configs.list[base] then return base end
+    local i = 2
+    while Configs.list[base .. " (" .. i .. ")"] do i += 1 end
+    return base .. " (" .. i .. ")"
+end
+
+-- сохраняет ВСЕ 8 слотов текущего состояния (пустой слот = дефолтная анимация)
+function Configs.saveCurrent(name)
+    name = Configs.sanitize(name)
+    if name == "" then return false, "Enter a config name" end
+    local old = Configs.list[name]
+    local names = {}
+    for _, t in ipairs(ANIM_TYPES) do
+        if lastAnimations[t] ~= nil then names[t] = slotName(t) end
+    end
+    Configs.list[name] = {
+        anims = Util.normalizeAnims(lastAnimations),
+        names = names,
+        created = old and old.created or os.time(),
+        updated = os.time(),
+    }
+    Configs.save()
+    return true, old and "updated" or "saved", name
+end
+
+function Configs.apply(name)
+    local cfg = Configs.list[name]
+    if not cfg then return false end
+    for _, t in ipairs(ANIM_TYPES) do
+        local v = Util.copy(cfg.anims[t])
+        lastAnimations[t] = v
+        lastNames[t] = (v ~= nil) and (cfg.names[t] or resolveName(t, v)) or nil
+    end
+    saveState()
+    applyAnimationsInstant(nil, true)
+    return true
+end
+
+function Configs.isCurrent(name)
+    local cfg = Configs.list[name]
+    if not cfg then return false end
+    for _, t in ipairs(ANIM_TYPES) do
+        if not Util.sameSlot(cfg.anims[t], lastAnimations[t]) then return false end
+    end
+    return true
+end
+
+function Configs.delete(name)
+    if not Configs.list[name] then return false end
+    Configs.list[name] = nil
+    if Configs.autoload == name then Configs.autoload = "" end
+    Configs.save()
+    return true
+end
+
+function Configs.rename(old, new)
+    new = Configs.sanitize(new)
+    if new == "" then return false, "Name can't be empty" end
+    if not Configs.list[old] then return false, "Config not found" end
+    if new == old then return true, new end
+    if Configs.list[new] then return false, "Config '" .. new .. "' already exists" end
+    Configs.list[new] = Configs.list[old]
+    Configs.list[old] = nil
+    if Configs.autoload == old then Configs.autoload = new end
+    Configs.save()
+    return true, new
+end
+
+function Configs.toggleAutoload(name)
+    if Configs.autoload == name then
+        Configs.autoload = ""
+    elseif Configs.list[name] then
+        Configs.autoload = name
+    end
+    Configs.save()
+    return Configs.autoload == name
+end
+
+function Configs.export(name)
+    local cfg = Configs.list[name]
+    if not cfg then return nil end
+    return Util.encode({balt = 1, name = name, anims = cfg.anims, names = cfg.names})
+end
+
+-- принимает код из Export, а также содержимое BaltAnimation.json
+function Configs.import(text)
+    local data = Util.decode(Util.trim(text))
+    if type(data) ~= "table" then return false, "Invalid config code" end
+    local anims = Util.normalizeAnims(type(data.anims) == "table" and data.anims or data)
+    if Util.countSlots(anims) == 0 then return false, "No animations found in code" end
+    local base = Configs.sanitize(type(data.name) == "string" and data.name or "Imported")
+    if base == "" then base = "Imported" end
+    local name = Configs.uniqueName(base)
+    local srcNames = type(data.names) == "table" and data.names or (type(data._names) == "table" and data._names) or {}
+    local names = {}
+    for _, t in ipairs(ANIM_TYPES) do
+        if anims[t] ~= nil and type(srcNames[t]) == "string" then names[t] = srcNames[t] end
+    end
+    Configs.list[name] = {anims = anims, names = names, created = os.time(), updated = os.time()}
+    Configs.save()
+    return true, name
+end
+
+-- =====================================================================
+--               ЗАГРУЗКА СОСТОЯНИЯ + ПРИМЕНЕНИЕ ПОСЛЕ ИНЖЕКТА
+-- =====================================================================
+do
+    local raw = Util.read(STATE_FILE)
+    local data = Util.decode(raw)
+    if type(data) ~= "table" then
+        local legacy = Util.read("MeWhenUrMom.json")
+        data = Util.decode(legacy)
+        if type(data) == "table" then Util.write(STATE_FILE, legacy) end
+    end
+    if type(data) == "table" then
+        local anims = Util.normalizeAnims(data)
+        for _, t in ipairs(ANIM_TYPES) do lastAnimations[t] = anims[t] end
+        if type(data._names) == "table" then
+            for _, t in ipairs(ANIM_TYPES) do
+                if lastAnimations[t] ~= nil and type(data._names[t]) == "string" then
+                    lastNames[t] = data._names[t]
                 end
             end
         end
     end
+end
+
+Configs.load()
+captureDefaults(LocalPlayer.Character)
+
+-- автозагрузка выбранного конфига
+if Configs.autoload ~= "" and Configs.list[Configs.autoload] then
+    local cfg = Configs.list[Configs.autoload]
+    for _, t in ipairs(ANIM_TYPES) do
+        lastAnimations[t] = Util.copy(cfg.anims[t])
+        lastNames[t] = cfg.anims[t] ~= nil and cfg.names[t] or nil
+    end
+    saveState()
+end
+
+if next(lastAnimations) then
+    applyAnimationsInstant()
+end
+
+-- респавн: мгновенно, без фриза и звуков воды
+track(LocalPlayer.CharacterAdded:Connect(function(character)
+    character:WaitForChild("Humanoid", 10)
+    local animate = character:WaitForChild("Animate", 10)
+    if not animate or not running then return end
+    captureDefaults(character, true)
+    if next(lastAnimations) then
+        applyAnimationsInstant(character)
+    end
+end))
+
+-- watchdog: анимации не должны пропадать, пока Balt запущен
+task.spawn(function()
+    while running do
+        task.wait(1)
+        if running and next(lastAnimations) then
+            local char = LocalPlayer.Character
+            local Animate = char and char:FindFirstChild("Animate")
+            if Animate then
+                local needsReapply = false
+                pcall(function()
+                    for _, t in ipairs(ANIM_TYPES) do
+                        local value = lastAnimations[t]
+                        if value ~= nil then
+                            local slot = SLOTS[t]
+                            local set = Animate:FindFirstChild(slot.set)
+                            if set then
+                                local ids = type(value) == "table" and value or {value}
+                                for i, animName in ipairs(slot.anims) do
+                                    local anim = set:FindFirstChild(animName)
+                                    local id = ids[i] or ids[1]
+                                    if anim and anim.AnimationId ~= ANIM_PREFIX .. tostring(id) then
+                                        needsReapply = true
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end)
+                if needsReapply then applyAnimationsInstant(char) end
+            end
+        end
+    end
 end)
--- ==========================================================
 
-
-
-local function getScaledSize(relativeWidth, relativeHeight)
-    local viewportSize = camera.ViewportSize
-    return UDim2.new(0, math.floor(viewportSize.X * relativeWidth), 0, math.floor(viewportSize.Y * relativeHeight))
+-- =====================================================================
+--                    ДЕЙСТВИЯ С ПЕРСОНАЖЕМ (как в оригинале)
+-- =====================================================================
+local function stopTracks(char)
+    char = char or LocalPlayer.Character
+    local Hum = char and (char:FindFirstChildOfClass("Humanoid") or char:FindFirstChildOfClass("AnimationController"))
+    if Hum then
+        pcall(function()
+            for _, tr in ipairs(Hum:GetPlayingAnimationTracks()) do tr:Stop(0) end
+        end)
+    end
 end
 
-
-local core = cloneref(game.CoreGui)
-local old = core:FindFirstChild("DraggableGui")
-if old then old:Destroy() end
-
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "DraggableGui"
-screenGui.Parent = core
-
-
-local frame = Instance.new("TextButton")
-frame.Name = "BaltBro"
-frame.Text = ""
-frame.Size = getScaledSize(0.3, 0.4)
-frame.Position = UDim2.new(0.5, -getScaledSize(0.3,0.4).X.Offset/2, 0.5, -getScaledSize(0.3,0.4).Y.Offset/2)
-frame.BackgroundColor3 = Color3.new(0, 0, 0)
-frame.BackgroundTransparency = 0.25
-frame.BorderSizePixel = 2
-frame.BorderColor3 = Color3.new(0,0,0)
-frame.Active = true
-frame.Draggable = true
-frame.Parent = screenGui
-
-local holding = false
-local startTime = 0
-local startPos
-
-local function fadeOut()
-    local t = frame.BackgroundTransparency
-    while t < 1 do
-        if t < 0.7 then
-            t = t + 0.05
-        else
-            t = t + 0.015
+local function freeze()
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+    humanoid.PlatformStand = true
+    task.spawn(function()
+        for _, part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") and not part.Anchored then part.Anchored = true end
         end
-        if t > 1 then t = 1 end
-        frame.BackgroundTransparency = t
-        task.wait(0.02)
-    end
-end
-
-local function fadeIn()
-    local t = frame.BackgroundTransparency
-    while t > 0.25 do
-        if t > 0.7 then
-            t = t - 0.015
-        else
-            t = t - 0.05
-        end
-        if t < 0.25 then t = 0.25 end
-        frame.BackgroundTransparency = t
-        task.wait(0.02)
-    end
-end
-
-
-
-
-local labelSize = UDim2.new(1, 0, 0.1, 0)
-
-local baltLabel = Instance.new("TextLabel")
-baltLabel.Name = "BaltLabel"
-baltLabel.Text = "BALT"
-baltLabel.Font = Enum.Font.SourceSansBold
-baltLabel.TextScaled = true
-baltLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-baltLabel.BackgroundTransparency = 1
-baltLabel.Size = labelSize
-baltLabel.Position = UDim2.new(0, 0, 0, 0)
-baltLabel.Parent = frame
-
-local searchBar = Instance.new("TextBox")
-searchBar.Name = "SearchBar"
-searchBar.Text = ""
-searchBar.PlaceholderText = "Search..."
-searchBar.Font = Enum.Font.SourceSans
-searchBar.TextScaled = true
-searchBar.TextColor3 = Color3.fromRGB(200, 200, 200)
-searchBar.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-searchBar.BorderSizePixel = 0
-searchBar.Size = UDim2.new(0.9, 0, 0.2, 0)
-searchBar.Position = UDim2.new(0.05, 0, 0.10, 0)
-searchBar.ClearTextOnFocus = true
-searchBar.Parent = frame
-
-local scrollFrame = Instance.new("ScrollingFrame")
-scrollFrame.Name = "ScrollFrame"
-scrollFrame.Size = UDim2.new(0.9, 0, 0.7, 0)
-scrollFrame.Position = UDim2.new(0.05, 0, 0.3, 0)
-scrollFrame.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-scrollFrame.BorderSizePixel = 0
-scrollFrame.ScrollBarThickness = 0
-scrollFrame.ScrollingDirection = Enum.ScrollingDirection.Y
-scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
-scrollFrame.ScrollBarImageTransparency = 1
-scrollFrame.Parent = frame
-
-
-local buttons = {}
-
-local createdSet = {}
-
-
-local function createTheButton(text, callback)
-    if createdSet[text] then
-        return
-    end
-    createdSet[text] = true
-
-    local button = Instance.new("TextButton")
-    button.Text = text
-    button.Font = Enum.Font.SourceSansBold
-    button.TextScaled = true
-    button.TextColor3 = Color3.fromRGB(255, 255, 255)
-    button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-    button.Size = UDim2.new(1, 0, 0, 40)
-    button.Position = UDim2.new(1, 0, 0, #buttons * 45)
-    button.BackgroundTransparency = 1
-    button.BorderSizePixel = 0
-    button.Parent = scrollFrame
-
-    button.MouseButton1Click:Connect(function()
-        pcall(callback)
     end)
-
-    local tweenInfoLocal = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-    local goal = {
-        Position = UDim2.new(0, 0, 0, #buttons * 45),
-        BackgroundTransparency = 0
-    }
-    local tween = TweenService:Create(button, tweenInfoLocal, goal)
-    tween:Play()
-
-    table.insert(buttons, button)
-    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, #buttons * 45)
 end
 
+local function unfreeze()
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+    humanoid.PlatformStand = false
+    task.spawn(function()
+        for _, part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") and part.Anchored then part.Anchored = false end
+        end
+    end)
+end
 
-searchBar:GetPropertyChangedSignal("Text"):Connect(function()
-    local searchText = searchBar.Text:lower()
-    local order = 0
-    for _, button in ipairs(buttons) do
-        if searchText == "" or button.Text:lower():find(searchText) then
-            button.Visible = true
-            button:TweenPosition(UDim2.new(0, 0, 0, order * 45), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.12, true)
-            order += 1
-        else
-            button.Visible = false
+local function refreshState(kind)
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+    if kind == "swim" then
+        humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+        task.wait(0.1)
+        humanoid:ChangeState(Enum.HumanoidStateType.Swimming)
+    elseif kind == "climb" then
+        humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+        task.wait(0.1)
+        humanoid:ChangeState(Enum.HumanoidStateType.Climbing)
+    else
+        humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+    end
+end
+
+local animBusy = false
+local function setAnimation(animType, animationId, displayName)
+    local slot = SLOTS[animType]
+    if not slot then return false, "unknown slot" end
+    if animBusy then return false, "busy" end
+    local value = Util.normalizeSlot(animType, animationId)
+    if value == nil then return false, "bad id" end
+    local char = LocalPlayer.Character
+    local Animate = char and char:FindFirstChild("Animate")
+    local set = Animate and Animate:FindFirstChild(slot.set)
+    if not set then return false, "Animate not found" end
+
+    animBusy = true
+    freeze()
+    task.wait(0.1)
+    local ok, err = pcall(function()
+        stopTracks(char)
+        local ids = type(value) == "table" and value or {value}
+        for _, animName in ipairs(slot.anims) do
+            local a = set:FindFirstChild(animName)
+            if a then a.AnimationId = ANIM_PREFIX .. "0" end
+        end
+        for i, animName in ipairs(slot.anims) do
+            local a = set:FindFirstChild(animName)
+            if a then a.AnimationId = ANIM_PREFIX .. tostring(ids[i] or ids[1]) end
+        end
+        lastAnimations[animType] = value
+        lastNames[animType] = displayName
+        saveState()
+        refreshState(slot.refresh)
+    end)
+    if not ok then warn("[Balt] Failed to set animation:", err) end
+    task.wait(0.1)
+    unfreeze()
+    animBusy = false
+    return ok, err
+end
+
+local function PlayEmote(animationId)
+    stopTracks()
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+    local animation = Instance.new("Animation")
+    animation.AnimationId = "rbxassetid://" .. tostring(animationId)
+    local animator = humanoid:FindFirstChildOfClass("Animator") or humanoid
+    local trackObj = animator:LoadAnimation(animation)
+    trackObj:Play()
+    local started = os.clock()
+    local conn
+    conn = RunService.RenderStepped:Connect(function()
+        local finished = os.clock() - started > 0.3 and not trackObj.IsPlaying
+        if finished or humanoid.MoveDirection.Magnitude > 0 or not humanoid.Parent then
+            trackObj:Stop()
+            conn:Disconnect()
+        end
+    end)
+end
+
+local setclip = setclipboard or toclipboard
+
+local function Buy(gamePassID)
+    local ok = pcall(function()
+        game:GetService("MarketplaceService"):PromptGamePassPurchase(LocalPlayer, gamePassID)
+    end)
+    if not ok and setclip then
+        pcall(setclip, "https://www.roblox.com/game-pass/" .. gamePassID)
+        return "copied"
+    end
+    return ok and "prompted" or "failed"
+end
+
+local function resolveAnimId(input)
+    local id = Util.cleanId(input)
+    if not id then return nil end
+    local ok, objs = pcall(function() return game:GetObjects("rbxassetid://" .. id) end)
+    if ok and type(objs) == "table" and objs[1] then
+        local obj = objs[1]
+        if obj:IsA("Animation") and obj.AnimationId ~= "" then
+            return obj.AnimationId:match("%d+") or id
         end
     end
-    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, order * 45)
-end)
+    return id
+end
 
-OriginalAnimations = {
+-- =====================================================================
+--                           БАЗА АНИМАЦИЙ
+-- =====================================================================
+local OriginalAnimations = {
     ["Idle"] = {
         ["2016 Animation (mm2)"] = {"387947158", "387947464"},
         ["(UGC) Oh Really?"] = {"98004748982532", "98004748982532"},
@@ -818,892 +1145,1229 @@ OriginalAnimations = {
     }
 }
 
-
-local Animations
-if isfile("GreyLikesToSmellUrFeet.json") then
-    local data = readfile("GreyLikesToSmellUrFeet.json")
-    Animations = HttpService:JSONDecode(data)
-    Notify("Loading..", "Animations from GreyLikesToSmellUrFeet.json", 3)
-else
-    writefile("GreyLikesToSmellUrFeet.json", HttpService:JSONEncode(OriginalAnimations))
-    Animations = OriginalAnimations
-    Notify("Saved", "Original animations to GreyLikesToSmellUrFeet.json", 3)
+do
+    local data = Util.decode(Util.read(DB_FILE))
+    if type(data) == "table" then
+        Animations = data
+    else
+        Animations = Util.copy(OriginalAnimations)
+        Util.write(DB_FILE, Util.encode(OriginalAnimations))
+    end
+    fileAnimations = Util.copy(Animations)
 end
 
+local function saveDatabase()
+    Util.write(DB_FILE, Util.encode(Animations))
+end
 
-local managerFrame = Instance.new("Frame")
-managerFrame.Name = "AnimationManager"
-managerFrame.Size = getScaledSize(0.3, 0.4) 
-managerFrame.BackgroundColor3 = Color3.new(0, 0, 0)
-managerFrame.BackgroundTransparency = 0.25
-managerFrame.BorderSizePixel = 2
-managerFrame.BorderColor3 = Color3.new(0, 0, 0)
-managerFrame.Parent = screenGui
+-- =====================================================================
+--                                 UI
+-- =====================================================================
+local Theme = {
+    Bg        = Color3.fromRGB(15, 15, 21),
+    Panel     = Color3.fromRGB(22, 22, 31),
+    Panel2    = Color3.fromRGB(30, 30, 42),
+    Hover     = Color3.fromRGB(41, 41, 57),
+    Stroke    = Color3.fromRGB(56, 56, 80),
+    Text      = Color3.fromRGB(236, 236, 245),
+    SubText   = Color3.fromRGB(152, 152, 176),
+    Muted     = Color3.fromRGB(98, 98, 124),
+    Accent    = Color3.fromRGB(132, 96, 255),
+    Accent2   = Color3.fromRGB(64, 172, 255),
+    Danger    = Color3.fromRGB(240, 82, 98),
+    DangerDim = Color3.fromRGB(64, 30, 40),
+    Success   = Color3.fromRGB(72, 214, 140),
+    Warn      = Color3.fromRGB(255, 196, 80),
+}
+local TypeColor = {
+    All      = Theme.Accent,
+    Idle     = Color3.fromRGB(130, 160, 255),
+    Walk     = Color3.fromRGB(90, 215, 150),
+    Run      = Color3.fromRGB(255, 150, 85),
+    Jump     = Color3.fromRGB(255, 205, 90),
+    Fall     = Color3.fromRGB(195, 125, 255),
+    Climb    = Color3.fromRGB(255, 120, 170),
+    Swim     = Color3.fromRGB(70, 195, 240),
+    SwimIdle = Color3.fromRGB(110, 225, 215),
+    Emote    = Color3.fromRGB(255, 110, 120),
+    Donate   = Color3.fromRGB(255, 200, 60),
+    Extra    = Color3.fromRGB(255, 110, 120),
+}
+local SHADOW_IMG = "rbxassetid://6014261993"
 
-local managerTitle = Instance.new("TextLabel")
-managerTitle.Name = "ManagerTitle"
-managerTitle.Text = "Animation Manager"
-managerTitle.Font = Enum.Font.SourceSansBold
-managerTitle.TextScaled = true
-managerTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
-managerTitle.BackgroundTransparency = 1
-managerTitle.Size = UDim2.new(1, 0, 0.1, 0)
-managerTitle.Position = UDim2.new(0, 0, 0, 0)
-managerTitle.Parent = managerFrame
+local UI = {}
 
-
-local tabFrame = Instance.new("Frame")
-tabFrame.Size = UDim2.new(1, 0, 0.1, 0)
-tabFrame.Position = UDim2.new(0, 0, 0.1, 0)
-tabFrame.BackgroundTransparency = 1
-tabFrame.Parent = managerFrame
-
-local addTabButton = Instance.new("TextButton")
-addTabButton.Text = "Add Anim"
-addTabButton.Font = Enum.Font.SourceSansBold
-addTabButton.TextScaled = true
-addTabButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-addTabButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-addTabButton.Size = UDim2.new(0.5, 0, 1, 0)
-addTabButton.Position = UDim2.new(0, 0, 0, 0)
-addTabButton.Parent = tabFrame
-
-local removeTabButton = Instance.new("TextButton")
-removeTabButton.Text = "Remove Anim"
-removeTabButton.Font = Enum.Font.SourceSansBold
-removeTabButton.TextScaled = true
-removeTabButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-removeTabButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-removeTabButton.Size = UDim2.new(0.5, 0, 1, 0)
-removeTabButton.Position = UDim2.new(0.5, 0, 0, 0)
-removeTabButton.Parent = tabFrame
-
-local contentFrame = Instance.new("Frame")
-contentFrame.Size = UDim2.new(1, 0, 0.8, 0)
-contentFrame.Position = UDim2.new(0, 0, 0.2, 0)
-contentFrame.BackgroundTransparency = 1
-contentFrame.Parent = managerFrame
-
-
-local addContent = Instance.new("Frame")
-addContent.Size = UDim2.new(1, 0, 1, 0)
-addContent.BackgroundTransparency = 1
-addContent.Visible = true
-addContent.Parent = contentFrame
-
-local typeToggleButton = Instance.new("TextButton")
-typeToggleButton.Name = "TypeToggle"
-typeToggleButton.Text = "Idle"
-typeToggleButton.Font = Enum.Font.SourceSansBold
-typeToggleButton.TextScaled = true
-typeToggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-typeToggleButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-typeToggleButton.Size = UDim2.new(0.9, 0, 0.14, 0)
-typeToggleButton.Position = UDim2.new(0.05, 0, 0.05, 0)
-typeToggleButton.Parent = addContent
-
-local nameTextBox = Instance.new("TextBox")
-nameTextBox.Name = "NameTextBox"
-nameTextBox.Text = ""
-nameTextBox.PlaceholderText = "Name"
-nameTextBox.Font = Enum.Font.SourceSans
-nameTextBox.TextScaled = true
-nameTextBox.TextColor3 = Color3.fromRGB(200, 200, 200)
-nameTextBox.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-nameTextBox.BorderSizePixel = 0
-nameTextBox.Size = UDim2.new(0.9, 0, 0.18, 0)
-nameTextBox.Position = UDim2.new(0.05, 0, 0.22, 0)
-nameTextBox.Parent = addContent
-
-local animIdTextBox1 = Instance.new("TextBox")
-animIdTextBox1.Name = "AnimIdTextBox1"
-animIdTextBox1.Text = ""
-animIdTextBox1.PlaceholderText = "AnimID 1"
-animIdTextBox1.Font = Enum.Font.SourceSans
-animIdTextBox1.TextScaled = true
-animIdTextBox1.TextColor3 = Color3.fromRGB(200, 200, 200)
-animIdTextBox1.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-animIdTextBox1.BorderSizePixel = 0
-animIdTextBox1.Size = UDim2.new(0.9, 0, 0.18, 0)
-animIdTextBox1.Position = UDim2.new(0.05, 0, 0.44, 0)
-animIdTextBox1.Parent = addContent
-
-local animIdTextBox2 = Instance.new("TextBox")
-animIdTextBox2.Name = "AnimIdTextBox2"
-animIdTextBox2.Text = ""
-animIdTextBox2.PlaceholderText = "AnimID 2 (Idle only)"
-animIdTextBox2.Font = Enum.Font.SourceSans
-animIdTextBox2.TextScaled = true
-animIdTextBox2.TextColor3 = Color3.fromRGB(200, 200, 200)
-animIdTextBox2.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-animIdTextBox2.BorderSizePixel = 0
-animIdTextBox2.Size = UDim2.new(0.9, 0, 0.18, 0)
-animIdTextBox2.Position = UDim2.new(0.05, 0, 0.66, 0)
-animIdTextBox2.Visible = true
-animIdTextBox2.Parent = addContent
-
-local animationTypes = {"Idle", "Walk", "Run", "Jump", "Fall", "Swim", "SwimIdle", "Climb"}
-local currentTypeIndex = 1
-
-
-typeToggleButton.MouseButton1Click:Connect(function()
-    currentTypeIndex = currentTypeIndex % #animationTypes + 1
-    typeToggleButton.Text = animationTypes[currentTypeIndex]
-    if animationTypes[currentTypeIndex] == "Idle" then
-        animIdTextBox2.Visible = true
-    else
-        animIdTextBox2.Visible = false
+local function New(class, props, children)
+    local obj = Instance.new(class)
+    local parent
+    for k, v in pairs(props or {}) do
+        if k == "Parent" then parent = v else obj[k] = v end
     end
+    for _, c in ipairs(children or {}) do c.Parent = obj end
+    if parent then obj.Parent = parent end
+    return obj
+end
+
+local function Corner(r) return New("UICorner", {CornerRadius = UDim.new(0, r or 8)}) end
+local function Round() return New("UICorner", {CornerRadius = UDim.new(1, 0)}) end
+local function Stroke(color, thick, transp)
+    return New("UIStroke", {
+        Color = color or Theme.Stroke, Thickness = thick or 1, Transparency = transp or 0,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    })
+end
+local function Pad(l, r, t, b)
+    return New("UIPadding", {
+        PaddingLeft = UDim.new(0, l or 0), PaddingRight = UDim.new(0, r or l or 0),
+        PaddingTop = UDim.new(0, t or l or 0), PaddingBottom = UDim.new(0, b or t or l or 0),
+    })
+end
+local function Gradient(c1, c2, rot)
+    return New("UIGradient", {Color = ColorSequence.new(c1, c2), Rotation = rot or 0})
+end
+local function List(dir, pad, halign, valign)
+    return New("UIListLayout", {
+        FillDirection = dir or Enum.FillDirection.Vertical,
+        Padding = UDim.new(0, pad or 6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        HorizontalAlignment = halign or Enum.HorizontalAlignment.Left,
+        VerticalAlignment = valign or Enum.VerticalAlignment.Top,
+    })
+end
+local function Tween(obj, time, props, style, dir)
+    local tw = TweenService:Create(obj, TweenInfo.new(time, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), props)
+    tw:Play()
+    return tw
+end
+local function Label(props, children)
+    local base = {
+        BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 13,
+        TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, Text = "",
+    }
+    for k, v in pairs(props) do base[k] = v end
+    return New("TextLabel", base, children)
+end
+local function Panel(props, children)
+    local base = {BackgroundColor3 = Theme.Panel, BorderSizePixel = 0}
+    for k, v in pairs(props) do base[k] = v end
+    local f = New("Frame", base, children)
+    Corner(10).Parent = f
+    Stroke(Theme.Stroke, 1, 0.55).Parent = f
+    return f
+end
+local function Scroll(props, children)
+    local base = {
+        BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+        ScrollBarImageColor3 = Theme.Accent, ScrollBarImageTransparency = 0.25,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+        VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
+    }
+    for k, v in pairs(props) do base[k] = v end
+    return New("ScrollingFrame", base, children)
+end
+
+-- style: "accent" | "ghost" | "danger"
+local function Button(props, style)
+    style = style or "ghost"
+    local base = {
+        AutoButtonColor = false, BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 13,
+        TextColor3 = Theme.Text, Text = "",
+    }
+    for k, v in pairs(props) do base[k] = v end
+    local idle, hover
+    if style == "accent" then
+        idle, hover = Color3.new(1, 1, 1), Color3.fromRGB(210, 210, 222)
+    elseif style == "danger" then
+        idle, hover = Theme.DangerDim, Color3.fromRGB(110, 40, 54)
+        base.TextColor3 = Color3.fromRGB(255, 150, 160)
+    else
+        idle, hover = Theme.Panel2, Theme.Hover
+    end
+    base.BackgroundColor3 = idle
+    local btn = New("TextButton", base, {Corner(8)})
+    if style == "accent" then
+        Gradient(Theme.Accent, Theme.Accent2, 0).Parent = btn
+    else
+        Stroke(style == "danger" and Theme.Danger or Theme.Stroke, 1, style == "danger" and 0.6 or 0.4).Parent = btn
+    end
+    btn.MouseEnter:Connect(function() Tween(btn, 0.15, {BackgroundColor3 = hover}) end)
+    btn.MouseLeave:Connect(function() Tween(btn, 0.15, {BackgroundColor3 = idle}) end)
+    return btn
+end
+
+local function Input(parent, props)
+    local holder = New("Frame", {
+        BackgroundColor3 = Theme.Panel2, BorderSizePixel = 0,
+        Size = props.Size or UDim2.new(1, 0, 0, 32), Position = props.Position or UDim2.new(),
+        LayoutOrder = props.LayoutOrder or 0, Parent = parent,
+    }, {Corner(8)})
+    local st = Stroke(Theme.Stroke, 1, 0.4)
+    st.Parent = holder
+    local box = New("TextBox", {
+        BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, 0),
+        Size = UDim2.new(1, -20 - (props.RightInset or 0), 1, 0),
+        Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = Theme.Text, Text = "",
+        PlaceholderText = props.PlaceholderText or "", PlaceholderColor3 = Theme.Muted,
+        ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+        ClipsDescendants = true, Parent = holder,
+    })
+    box.Focused:Connect(function() Tween(st, 0.15, {Color = Theme.Accent, Transparency = 0}) end)
+    box.FocusLost:Connect(function() Tween(st, 0.15, {Color = Theme.Stroke, Transparency = 0.4}) end)
+    return box, holder
+end
+
+-- двойное подтверждение для опасных действий
+local function withConfirm(btn, confirmText, action)
+    local armed, original, token = false, nil, 0
+    btn.MouseButton1Click:Connect(function()
+        token += 1
+        if armed then
+            armed = false
+            btn.Text = original
+            action()
+        else
+            armed = true
+            original = btn.Text
+            btn.Text = confirmText
+            local my = token
+            task.delay(2.5, function()
+                if armed and token == my then
+                    armed = false
+                    btn.Text = original
+                end
+            end)
+        end
+    end)
+end
+
+-- перетаскивание (мышь + тач). onClick вызывается, если не было перемещения
+local function makeDraggable(handle, target, onClick)
+    local dragging, moved, dragInput, startPos, startInput = false, false, nil, nil, nil
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        dragging, moved = true, false
+        dragInput, startInput, startPos = input, input.Position, target.Position
+        local conn
+        conn = input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                conn:Disconnect()
+                if dragging then
+                    dragging = false
+                    if not moved and onClick then onClick() end
+                end
+            end
+        end)
+    end)
+    track(UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        local t = input.UserInputType
+        if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.Touch then return end
+        if t == Enum.UserInputType.Touch and dragInput and dragInput.UserInputType == Enum.UserInputType.Touch and input ~= dragInput then return end
+        local delta = input.Position - startInput
+        if not moved and Vector2.new(delta.X, delta.Y).Magnitude < 6 then return end
+        moved = true
+        target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end))
+end
+
+-- ---------------------------------------------------------------- ScreenGui
+pcall(function()
+    local old = BaltGui:FindFirstChild("DraggableGui")
+    if old then old:Destroy() end
 end)
 
-local removeContent = Instance.new("Frame")
-removeContent.Size = UDim2.new(1, 0, 1, 0)
-removeContent.BackgroundTransparency = 1
-removeContent.Visible = false
-removeContent.Parent = contentFrame
-
-local removeSearchBox = Instance.new("TextBox")
-removeSearchBox.Name = "RemoveSearch"
-removeSearchBox.Text = ""
-removeSearchBox.PlaceholderText = "Search animations to remove..."
-removeSearchBox.Font = Enum.Font.SourceSans
-removeSearchBox.TextScaled = true
-removeSearchBox.TextColor3 = Color3.fromRGB(200,200,200)
-removeSearchBox.BackgroundColor3 = Color3.fromRGB(30,30,30)
-removeSearchBox.BorderSizePixel = 0
-removeSearchBox.Size = UDim2.new(0.9,0,0.12,0)
-removeSearchBox.Position = UDim2.new(0.05,0,0,0)
-removeSearchBox.Parent = removeContent
-
-local removeScrollFrame = Instance.new("ScrollingFrame")
-removeScrollFrame.Size = UDim2.new(0.9, 0, 0.76, 0)
-removeScrollFrame.Position = UDim2.new(0.05, 0, 0.14, 0)
-removeScrollFrame.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-removeScrollFrame.BorderSizePixel = 0
-removeScrollFrame.ScrollBarThickness = 5
-removeScrollFrame.ScrollingDirection = Enum.ScrollingDirection.Y
-removeScrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
-removeScrollFrame.Parent = removeContent
-
-local removeButtons = {}
-local URADOPTED = nil
-local HUHGO = nil
-
-local function FIVEHUNDREDCIGARETTES(filter)
-    filter = filter or ""
-    
-    for _, btn in ipairs(removeButtons) do
-        if btn and btn.Parent then btn:Destroy() end
+local gui = New("ScreenGui", {
+    Name = "BaltUI", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 999,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+})
+do
+    local placed = false
+    if gethui then placed = pcall(function() gui.Parent = gethui() end) end
+    if not placed or not gui.Parent then placed = pcall(function() gui.Parent = BaltGui end) end
+    if not placed or not gui.Parent then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+    for _, other in ipairs(gui.Parent:GetChildren()) do
+        if other ~= gui and other.Name == "BaltUI" then other:Destroy() end
     end
-    removeButtons = {}
-    local yPos = 0
-    local typeOrder = {"Idle", "Walk", "Run", "Jump", "Fall", "Swim", "SwimIdle", "Climb"}
+end
 
-for _, animType in ipairs(typeOrder) do
-    local anims = Animations[animType]
-    if anims then
-        for name, _ in pairs(anims) do
-            local combined = name .. " (" .. animType .. ")"
-            if filter == "" or combined:lower():find(filter:lower()) then
-                local button = Instance.new("TextButton")
-                button.Text = combined
-                button.Font = Enum.Font.SourceSansBold
-                button.TextScaled = true
-                button.TextColor3 = Color3.fromRGB(255, 255, 255)
-                button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-                button.Size = UDim2.new(1, 0, 0, 40)
-                button.Position = UDim2.new(0, 0, 0, yPos)
-                button.Parent = removeScrollFrame
+genv.BaltUnload = function()
+    running = false
+    for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+    table.clear(connections)
+    pcall(function() gui:Destroy() end)
+end
 
-                button.MouseButton1Click:Connect(function()
-                    if URADOPTED and URADOPTED.type == animType and URADOPTED.name == name then
-                        URADOPTED = nil
-                        if HUHGO then
-                            HUHGO.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-                            HUHGO = nil
-                        end
-                    else
-                        if HUHGO then HUHGO.BackgroundColor3 = Color3.fromRGB(60, 60, 60) end
-                        URADOPTED = {type = animType, name = name}
-                        HUHGO = button
-                        button.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+local function computeScale()
+    local vp = camera.ViewportSize
+    return math.clamp(math.min(vp.X / 720, vp.Y / 480), 0.55, 1.15)
+end
+local baseScale = computeScale()
+
+-- ---------------------------------------------------------------- окно
+local WIN_W, WIN_H = 690, 420
+UI.Root = New("Frame", {
+    Name = "Root", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(WIN_W, WIN_H), BackgroundTransparency = 1, Parent = gui,
+})
+UI.RootScale = New("UIScale", {Scale = baseScale, Parent = UI.Root})
+New("ImageLabel", {
+    Name = "Shadow", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.new(1, 64, 1, 64), BackgroundTransparency = 1, Image = SHADOW_IMG,
+    ImageColor3 = Color3.new(0, 0, 0), ImageTransparency = 0.4, ScaleType = Enum.ScaleType.Slice,
+    SliceCenter = Rect.new(49, 49, 450, 450), ZIndex = 0, Parent = UI.Root,
+})
+UI.Window = New("Frame", {
+    Name = "Window", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Bg,
+    BorderSizePixel = 0, ZIndex = 1, Parent = UI.Root,
+}, {
+    Corner(14), Stroke(Theme.Stroke, 1, 0.1),
+    New("UIGradient", {Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(200, 200, 216)), Rotation = 90}),
+})
+
+-- верхняя панель
+UI.TopBar = New("Frame", {Name = "TopBar", Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1, Parent = UI.Window})
+do
+    local logo = New("Frame", {
+        Size = UDim2.fromOffset(32, 32), Position = UDim2.new(0, 14, 0.5, -16),
+        BackgroundColor3 = Color3.new(1, 1, 1), Parent = UI.TopBar,
+    }, {Corner(10), Gradient(Theme.Accent, Theme.Accent2, 45)})
+    Label({Text = "B", Font = Enum.Font.GothamBlack, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1), Parent = logo})
+    Label({Text = "BALT", Font = Enum.Font.GothamBlack, TextSize = 15, Position = UDim2.fromOffset(56, 10), Size = UDim2.fromOffset(110, 16), Parent = UI.TopBar})
+    Label({Text = "animation hub", TextSize = 11, TextColor3 = Theme.SubText, Position = UDim2.fromOffset(56, 27), Size = UDim2.fromOffset(110, 14), Parent = UI.TopBar})
+end
+
+local TABS = {"Animation", "Creator", "Configs"}
+local TAB_W = 108
+UI.TabBar = New("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(TAB_W * #TABS + 8, 36), BackgroundColor3 = Theme.Panel, Parent = UI.TopBar,
+}, {Corner(11), Stroke(Theme.Stroke, 1, 0.45)})
+UI.TabIndicator = New("Frame", {
+    Size = UDim2.fromOffset(TAB_W, 28), Position = UDim2.fromOffset(4, 4),
+    BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 1, Parent = UI.TabBar,
+}, {Corner(8), Gradient(Theme.Accent, Theme.Accent2, 0)})
+UI.TabButtons = {}
+for i, name in ipairs(TABS) do
+    UI.TabButtons[name] = New("TextButton", {
+        Text = name, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Theme.SubText,
+        BackgroundTransparency = 1, AutoButtonColor = false, ZIndex = 2,
+        Size = UDim2.fromOffset(TAB_W, 28), Position = UDim2.fromOffset(4 + (i - 1) * TAB_W, 4), Parent = UI.TabBar,
+    })
+end
+
+UI.HideBtn = Button({Text = "–", TextSize = 18, Size = UDim2.fromOffset(32, 32), Position = UDim2.new(1, -46, 0.5, -16), Parent = UI.TopBar}, "ghost")
+
+New("Frame", {
+    Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 52), BackgroundColor3 = Color3.new(1, 1, 1),
+    BorderSizePixel = 0, Parent = UI.Window,
+}, {
+    New("UIGradient", {
+        Color = ColorSequence.new(Theme.Accent, Theme.Accent2),
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.35), NumberSequenceKeypoint.new(1, 1),
+        }),
+    }),
+})
+
+UI.Content = New("Frame", {
+    Name = "Content", Position = UDim2.fromOffset(14, 64), Size = UDim2.new(1, -28, 1, -64 - 38),
+    BackgroundTransparency = 1, ClipsDescendants = true, Parent = UI.Window,
+})
+
+-- нижняя строка статуса (вместо спама уведомлениями)
+UI.Footer = New("Frame", {Position = UDim2.new(0, 14, 1, -32), Size = UDim2.new(1, -28, 0, 24), BackgroundTransparency = 1, Parent = UI.Window})
+UI.StatusDot = New("Frame", {Size = UDim2.fromOffset(8, 8), Position = UDim2.new(0, 2, 0.5, -4), BackgroundColor3 = Theme.Success, Parent = UI.Footer}, {Round()})
+UI.StatusText = Label({
+    Text = "Ready", TextSize = 12, TextColor3 = Theme.SubText, Position = UDim2.fromOffset(18, 0),
+    Size = UDim2.new(1, -230, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, Parent = UI.Footer,
+})
+Label({
+    Text = "RightShift  —  show / hide", TextSize = 11, TextColor3 = Theme.Muted,
+    TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(1, -210, 0, 0), Size = UDim2.new(0, 210, 1, 0), Parent = UI.Footer,
+})
+
+local statusToken = 0
+local function setStatus(text, kind)
+    statusToken += 1
+    local my = statusToken
+    local color = (kind == "error" and Theme.Danger) or (kind == "warn" and Theme.Warn) or (kind == "info" and Theme.Accent2) or Theme.Success
+    UI.StatusText.Text = text
+    UI.StatusText.TextColor3 = Theme.Text
+    UI.StatusDot.BackgroundColor3 = color
+    UI.StatusDot.Size = UDim2.fromOffset(12, 12)
+    UI.StatusDot.Position = UDim2.new(0, 0, 0.5, -6)
+    Tween(UI.StatusDot, 0.35, {Size = UDim2.fromOffset(8, 8), Position = UDim2.new(0, 2, 0.5, -4)}, Enum.EasingStyle.Back)
+    Tween(UI.StatusText, 1.5, {TextColor3 = Theme.SubText})
+    task.delay(4, function()
+        if statusToken == my and UI.StatusText.Parent then
+            UI.StatusText.Text = "Ready"
+            UI.StatusDot.BackgroundColor3 = Theme.Success
+        end
+    end)
+end
+
+-- страницы
+UI.Pages = {}
+local function makePage(name)
+    local p = New("Frame", {Name = name, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = UI.Content})
+    UI.Pages[name] = p
+    return p
+end
+
+local currentTab
+local tabCallbacks = {}
+local function selectTab(name)
+    if currentTab == name then return end
+    currentTab = name
+    for i, n in ipairs(TABS) do
+        local active = n == name
+        Tween(UI.TabButtons[n], 0.2, {TextColor3 = active and Theme.Text or Theme.SubText})
+        local page = UI.Pages[n]
+        if active then
+            Tween(UI.TabIndicator, 0.32, {Position = UDim2.fromOffset(4 + (i - 1) * TAB_W, 4)})
+            page.Visible = true
+            page.Position = UDim2.fromOffset(0, 12)
+            Tween(page, 0.28, {Position = UDim2.fromOffset(0, 0)})
+        else
+            page.Visible = false
+        end
+    end
+    if tabCallbacks[name] then task.spawn(tabCallbacks[name]) end
+end
+for _, name in ipairs(TABS) do
+    UI.TabButtons[name].MouseButton1Click:Connect(function() selectTab(name) end)
+end
+
+-- вперёд объявленные функции обновления
+local onStateChanged, refreshConfigList, refreshManageList
+
+-- =====================================================================
+--                          TAB: ANIMATION
+-- =====================================================================
+local AnimPage = makePage("Animation")
+local SIDEBAR_W = 200
+
+UI.AnimLeft = New("Frame", {Size = UDim2.new(1, -SIDEBAR_W - 10, 1, 0), BackgroundTransparency = 1, Parent = AnimPage})
+UI.SearchBox, UI.SearchHolder = Input(UI.AnimLeft, {PlaceholderText = "Search animations...", Size = UDim2.new(1, 0, 0, 32), RightInset = 60})
+UI.CountLabel = Label({
+    Text = "0", TextSize = 11, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Right,
+    Position = UDim2.new(1, -70, 0, 0), Size = UDim2.new(0, 60, 1, 0), Parent = UI.SearchHolder,
+})
+UI.AnimScroll = Scroll({Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 1, -40), Parent = UI.AnimLeft}, {
+    New("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 0, 38), CellPadding = UDim2.fromOffset(8, 6), SortOrder = Enum.SortOrder.LayoutOrder}),
+    New("UIPadding", {PaddingRight = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4)}),
+})
+UI.AnimEmpty = Label({
+    Text = "Nothing found", TextSize = 13, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Center,
+    Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 0, 60), Visible = false, Parent = UI.AnimLeft,
+})
+
+local AnimEntries = {}
+local AnimEntryByKey = {}
+local currentCategory = "All"
+local onEntryClick
+
+local function isEntryActive(e)
+    return e.kind == "anim" and Util.sameSlot(lastAnimations[e.type], e.data)
+end
+
+local function styleEntry(e)
+    local active = isEntryActive(e)
+    if e.active == active then return end
+    e.active = active
+    local color = TypeColor[e.type] or Theme.Accent
+    e.stroke.Color = active and color or Theme.Stroke
+    e.stroke.Transparency = active and 0.1 or 0.65
+    e.dot.Visible = active
+    e.nameLabel.Position = UDim2.fromOffset(active and 22 or 12, 0)
+    e.nameLabel.Font = active and Enum.Font.GothamBold or Enum.Font.GothamMedium
+end
+
+local function createEntry(kind, t, name, data)
+    local key = kind .. "|" .. t .. "|" .. name
+    local existing = AnimEntryByKey[key]
+    if existing then
+        existing.data = data
+        existing.active = nil
+        styleEntry(existing)
+        return existing
+    end
+    local color = TypeColor[t] or Theme.Accent
+    local btn = New("TextButton", {AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Panel2, BorderSizePixel = 0, Parent = UI.AnimScroll}, {Corner(8)})
+    local stroke = Stroke(Theme.Stroke, 1, 0.65)
+    stroke.Parent = btn
+    local e = {
+        kind = kind, type = t, name = name, data = data, button = btn, stroke = stroke,
+        category = (kind == "anim") and t or "Extra",
+        search = (name .. " " .. (TYPE_LABEL[t] or t)):lower(),
+    }
+    e.dot = New("Frame", {Size = UDim2.fromOffset(6, 6), Position = UDim2.new(0, 10, 0.5, -3), BackgroundColor3 = color, Visible = false, Parent = btn}, {Round()})
+    e.nameLabel = Label({
+        Text = name, Font = Enum.Font.GothamMedium, TextSize = 13, Position = UDim2.fromOffset(12, 0),
+        Size = UDim2.new(1, -88, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, Parent = btn,
+    })
+    Label({
+        Text = TYPE_LABEL[t] or t, Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = color,
+        TextXAlignment = Enum.TextXAlignment.Center, BackgroundTransparency = 0.82, BackgroundColor3 = color,
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(62, 18), Parent = btn,
+    }, {Round()})
+    btn.MouseEnter:Connect(function() Tween(btn, 0.12, {BackgroundColor3 = Theme.Hover}) end)
+    btn.MouseLeave:Connect(function() Tween(btn, 0.12, {BackgroundColor3 = Theme.Panel2}) end)
+    btn.MouseButton1Click:Connect(function() onEntryClick(e) end)
+    AnimEntryByKey[key] = e
+    table.insert(AnimEntries, e)
+    styleEntry(e)
+    return e
+end
+
+local function removeEntry(kind, t, name)
+    local key = kind .. "|" .. t .. "|" .. name
+    local e = AnimEntryByKey[key]
+    if not e then return end
+    AnimEntryByKey[key] = nil
+    pcall(function() e.button:Destroy() end)
+    for i, x in ipairs(AnimEntries) do
+        if x == e then table.remove(AnimEntries, i) break end
+    end
+end
+
+local function reorderEntries()
+    table.sort(AnimEntries, function(a, b)
+        local oa, ob = TYPE_ORDER[a.type] or 99, TYPE_ORDER[b.type] or 99
+        if oa ~= ob then return oa < ob end
+        return a.name:lower() < b.name:lower()
+    end)
+    for i, e in ipairs(AnimEntries) do e.button.LayoutOrder = i end
+end
+
+local function applyFilter(resetScroll)
+    local q = Util.trim(UI.SearchBox.Text):lower()
+    local shown = 0
+    for _, e in ipairs(AnimEntries) do
+        local vis = (currentCategory == "All" or e.category == currentCategory)
+            and (q == "" or e.search:find(q, 1, true) ~= nil)
+        e.button.Visible = vis
+        if vis then shown += 1 end
+    end
+    UI.CountLabel.Text = tostring(shown)
+    UI.AnimEmpty.Visible = shown == 0
+    if resetScroll then UI.AnimScroll.CanvasPosition = Vector2.new(0, 0) end
+end
+UI.SearchBox:GetPropertyChangedSignal("Text"):Connect(function() applyFilter(true) end)
+
+-- боковая панель: категории + текущие анимации по слотам
+UI.Side = Panel({Position = UDim2.new(1, -SIDEBAR_W, 0, 0), Size = UDim2.new(0, SIDEBAR_W, 1, 0), Parent = AnimPage})
+UI.SideList = Scroll({Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 1, -52), ScrollBarThickness = 2, Parent = UI.Side}, {List(nil, 2)})
+UI.SideRows = {}
+
+local function setCategory(cat)
+    currentCategory = cat
+    for c, row in pairs(UI.SideRows) do
+        local active = c == cat
+        Tween(row.button, 0.15, {BackgroundTransparency = active and 0 or 1})
+        Tween(row.stroke, 0.15, {Transparency = active and 0.35 or 1})
+        row.title.TextColor3 = active and Theme.Text or Color3.fromRGB(205, 205, 220)
+    end
+    applyFilter(true)
+end
+
+local function makeSideRow(cat, title, order)
+    local color = TypeColor[cat] or Theme.Accent
+    local btn = New("TextButton", {
+        AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Panel2, BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 24), LayoutOrder = order, Parent = UI.SideList,
+    }, {Corner(7)})
+    local st = Stroke(color, 1, 1)
+    st.Parent = btn
+    New("Frame", {Size = UDim2.fromOffset(3, 12), Position = UDim2.new(0, 7, 0.5, -6), BackgroundColor3 = color, BorderSizePixel = 0, Parent = btn}, {Round()})
+    local titleL = Label({Text = title, Font = Enum.Font.GothamBold, TextSize = 12, Position = UDim2.fromOffset(17, 0), Size = UDim2.new(0, 64, 1, 0), Parent = btn})
+    local valueL = Label({
+        Text = "", TextSize = 11, TextColor3 = Theme.SubText, Position = UDim2.fromOffset(82, 0),
+        Size = UDim2.new(1, -90, 1, 0), TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd, Parent = btn,
+    })
+    btn.MouseEnter:Connect(function() if currentCategory ~= cat then Tween(btn, 0.12, {BackgroundTransparency = 0.5}) end end)
+    btn.MouseLeave:Connect(function() if currentCategory ~= cat then Tween(btn, 0.12, {BackgroundTransparency = 1}) end end)
+    btn.MouseButton1Click:Connect(function() setCategory(cat) end)
+    UI.SideRows[cat] = {button = btn, stroke = st, title = titleL, value = valueL}
+end
+
+makeSideRow("All", "All", 0)
+for i, t in ipairs(ANIM_TYPES) do makeSideRow(t, TYPE_LABEL[t], i) end
+makeSideRow("Extra", "Extra", 20)
+
+local function updateSidebar()
+    for _, t in ipairs(ANIM_TYPES) do
+        local row = UI.SideRows[t]
+        local name = slotName(t)
+        row.value.Text = name or "Default"
+        row.value.TextColor3 = name and Theme.Text or Theme.Muted
+    end
+    local total = 0
+    for _, e in ipairs(AnimEntries) do if e.kind == "anim" then total += 1 end end
+    UI.SideRows.All.value.Text = total .. " anims"
+    UI.SideRows.Extra.value.Text = "emotes · donate"
+end
+
+UI.SideSave = Button({Text = "Save as config", TextSize = 12, Position = UDim2.new(0, 6, 1, -40), Size = UDim2.new(1, -86, 0, 34), Parent = UI.Side}, "accent")
+UI.SideReset = Button({Text = "Reset", TextSize = 12, Position = UDim2.new(1, -76, 1, -40), Size = UDim2.new(0, 70, 0, 34), Parent = UI.Side}, "ghost")
+
+withConfirm(UI.SideReset, "Sure?", function()
+    for _, t in ipairs(ANIM_TYPES) do
+        lastAnimations[t] = nil
+        lastNames[t] = nil
+    end
+    saveState()
+    applyAnimationsInstant(nil, true)
+    onStateChanged()
+    setStatus("All slots reset to default animations")
+end)
+
+onEntryClick = function(e)
+    if e.kind == "anim" then
+        task.spawn(function()
+            local ok, reason = setAnimation(e.type, e.data, e.name)
+            if ok then
+                NotifyAnim(e.type, e.name, 1)
+                setStatus("Applied " .. e.name .. "  ·  " .. TYPE_LABEL[e.type])
+                onStateChanged()
+            elseif reason ~= "busy" then
+                setStatus("Could not apply " .. e.name .. " (" .. tostring(reason) .. ")", "error")
+            end
+        end)
+    elseif e.kind == "emote" then
+        PlayEmote(e.data)
+        setStatus("Playing emote " .. e.name, "info")
+    elseif e.kind == "donate" then
+        local res = Buy(e.data)
+        if res == "copied" then setStatus("Gamepass link copied to clipboard", "info") end
+    end
+end
+
+-- =====================================================================
+--                           TAB: CREATOR
+-- =====================================================================
+local CreatorPage = makePage("Creator")
+
+UI.AddPanel = Panel({Size = UDim2.new(0.5, -5, 1, 0), Parent = CreatorPage}, {Pad(12, 12, 12, 12), List(nil, 8)})
+Label({Text = "Add animation", Font = Enum.Font.GothamBold, TextSize = 15, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1, Parent = UI.AddPanel})
+
+UI.TypeGrid = New("Frame", {Size = UDim2.new(1, 0, 0, 58), BackgroundTransparency = 1, LayoutOrder = 2, Parent = UI.AddPanel}, {
+    New("UIGridLayout", {CellSize = UDim2.new(0.25, -5, 0, 26), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder}),
+})
+local creatorType = "Idle"
+UI.TypeChips = {}
+
+UI.NameBox = Input(UI.AddPanel, {PlaceholderText = "Animation name", LayoutOrder = 3})
+UI.Id1Box = Input(UI.AddPanel, {PlaceholderText = "AnimID 1", LayoutOrder = 4})
+local id2Holder
+UI.Id2Box, id2Holder = Input(UI.AddPanel, {PlaceholderText = "AnimID 2 (Idle, optional)", LayoutOrder = 5})
+Label({
+    Text = "Catalog / bundle IDs are converted to real animation IDs automatically.",
+    TextSize = 11, TextColor3 = Theme.Muted, TextWrapped = true, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 6, Parent = UI.AddPanel,
+})
+UI.CreateBtn = Button({Text = "Create animation", Size = UDim2.new(1, 0, 0, 34), LayoutOrder = 7, Parent = UI.AddPanel}, "accent")
+
+local function setCreatorType(t)
+    creatorType = t
+    for tt, chip in pairs(UI.TypeChips) do
+        local active = tt == t
+        local color = TypeColor[tt]
+        Tween(chip.button, 0.15, {
+            BackgroundColor3 = active and color:Lerp(Theme.Panel2, 0.72) or Theme.Panel2,
+            TextColor3 = active and Theme.Text or Theme.SubText,
+        })
+        Tween(chip.stroke, 0.15, {Color = active and color or Theme.Stroke, Transparency = active and 0 or 0.4})
+    end
+    id2Holder.Visible = t == "Idle"
+end
+
+for i, t in ipairs(ANIM_TYPES) do
+    local b = New("TextButton", {
+        AutoButtonColor = false, Text = TYPE_LABEL[t], Font = Enum.Font.GothamBold, TextSize = 12,
+        TextColor3 = Theme.SubText, BackgroundColor3 = Theme.Panel2, LayoutOrder = i, Parent = UI.TypeGrid,
+    }, {Corner(8)})
+    local s = Stroke(Theme.Stroke, 1, 0.4)
+    s.Parent = b
+    UI.TypeChips[t] = {button = b, stroke = s}
+    b.MouseButton1Click:Connect(function() setCreatorType(t) end)
+end
+setCreatorType("Idle")
+
+-- правая часть: управление/удаление
+UI.ManagePanel = Panel({Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), Parent = CreatorPage}, {Pad(12, 12, 12, 12)})
+Label({Text = "Manage animations", Font = Enum.Font.GothamBold, TextSize = 15, Size = UDim2.new(1, -80, 0, 18), Parent = UI.ManagePanel})
+UI.ManageCount = Label({Text = "", TextSize = 11, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(1, -80, 0, 0), Size = UDim2.new(0, 80, 0, 18), Parent = UI.ManagePanel})
+UI.ManageSearch = Input(UI.ManagePanel, {PlaceholderText = "Search to remove...", Position = UDim2.fromOffset(0, 26)})
+UI.ManageScroll = Scroll({Position = UDim2.fromOffset(0, 66), Size = UDim2.new(1, 0, 1, -66), Parent = UI.ManagePanel}, {List(nil, 4)})
+UI.ManageMore = Label({Text = "", TextSize = 11, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 100000, Visible = false, Parent = UI.ManageScroll})
+
+local MANAGE_LIMIT = 60
+local manageRows = {}
+local manageDirty = true
+
+local function makeManageRow(item, order)
+    local color = TypeColor[item.t]
+    local row = New("Frame", {Size = UDim2.new(1, -4, 0, 32), BackgroundColor3 = Theme.Panel2, BorderSizePixel = 0, LayoutOrder = order, Parent = UI.ManageScroll}, {Corner(8)})
+    Label({Text = item.name, Font = Enum.Font.GothamMedium, TextSize = 12, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -150, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row})
+    Label({
+        Text = TYPE_LABEL[item.t], Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = color,
+        TextXAlignment = Enum.TextXAlignment.Center, BackgroundTransparency = 0.82, BackgroundColor3 = color,
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -70, 0.5, 0), Size = UDim2.fromOffset(60, 18), Parent = row,
+    }, {Round()})
+    local del = Button({Text = "Delete", TextSize = 11, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -5, 0.5, 0), Size = UDim2.fromOffset(58, 24), Parent = row}, "danger")
+    withConfirm(del, "Sure?", function()
+        if Animations[item.t] then Animations[item.t][item.name] = nil end
+        saveDatabase()
+        removeEntry("anim", item.t, item.name)
+        applyFilter(false)
+        updateSidebar()
+        refreshManageList()
+        setStatus("Removed " .. item.name .. " (" .. TYPE_LABEL[item.t] .. ")", "warn")
+    end)
+    table.insert(manageRows, row)
+end
+
+refreshManageList = function()
+    manageDirty = false
+    for _, r in ipairs(manageRows) do r:Destroy() end
+    table.clear(manageRows)
+    local q = Util.trim(UI.ManageSearch.Text):lower()
+    local items, total = {}, 0
+    for _, t in ipairs(ANIM_TYPES) do
+        local db = Animations[t]
+        if type(db) == "table" then
+            for name in pairs(db) do
+                if type(name) == "string" then
+                    total += 1
+                    if q == "" or (name .. " " .. TYPE_LABEL[t]):lower():find(q, 1, true) then
+                        table.insert(items, {t = t, name = name})
                     end
-                end)
-
-                table.insert(removeButtons, button)
-                yPos += 45
+                end
             end
         end
     end
+    table.sort(items, function(a, b)
+        if a.t ~= b.t then return TYPE_ORDER[a.t] < TYPE_ORDER[b.t] end
+        return a.name:lower() < b.name:lower()
+    end)
+    UI.ManageCount.Text = total .. " total"
+    for i = 1, math.min(#items, MANAGE_LIMIT) do makeManageRow(items[i], i) end
+    UI.ManageMore.Visible = #items > MANAGE_LIMIT or #items == 0
+    UI.ManageMore.Text = (#items == 0) and "Nothing found" or ("+" .. (#items - MANAGE_LIMIT) .. " more — refine your search")
 end
-    removeScrollFrame.CanvasSize = UDim2.new(0, 0, 0, yPos)
+
+do
+    local token = 0
+    UI.ManageSearch:GetPropertyChangedSignal("Text"):Connect(function()
+        token += 1
+        local my = token
+        task.delay(0.2, function()
+            if my == token then refreshManageList() end
+        end)
+    end)
+end
+tabCallbacks.Creator = function()
+    if manageDirty then refreshManageList() end
 end
 
-
-
-
-
-FIVEHUNDREDCIGARETTES()
-
-
-local actionButton = Instance.new("TextButton")
-actionButton.Text = "Create Anim"
-actionButton.Font = Enum.Font.SourceSansBold
-actionButton.TextScaled = true
-actionButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-actionButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-actionButton.Size = UDim2.new(0.9, 0, 0.1, 0)
-actionButton.Position = UDim2.new(0.05, 0, 0.9, 0)
-actionButton.Parent = managerFrame
-
-addTabButton.MouseButton1Click:Connect(function()
-    addContent.Visible = true
-    removeContent.Visible = false
-    addTabButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-    removeTabButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-    actionButton.Text = "Create Anim"
+local creating = false
+UI.CreateBtn.MouseButton1Click:Connect(function()
+    if creating then return end
+    local name = Util.trim(UI.NameBox.Text)
+    local raw1, raw2 = Util.trim(UI.Id1Box.Text), Util.trim(UI.Id2Box.Text)
+    if name == "" then setStatus("Enter an animation name", "error") return end
+    if not Util.cleanId(raw1) then setStatus("Enter a valid AnimID", "error") return end
+    creating = true
+    UI.CreateBtn.Text = "Resolving..."
+    task.spawn(function()
+        local t = creatorType
+        local id1 = resolveAnimId(raw1)
+        local data = id1
+        if t == "Idle" then
+            local id2 = Util.cleanId(raw2) and resolveAnimId(raw2) or id1
+            data = {id1, id2}
+        end
+        Animations[t] = Animations[t] or {}
+        local existed = Animations[t][name] ~= nil
+        Animations[t][name] = data
+        saveDatabase()
+        createEntry("anim", t, name, data)
+        reorderEntries()
+        applyFilter(false)
+        updateSidebar()
+        refreshManageList()
+        UI.NameBox.Text, UI.Id1Box.Text, UI.Id2Box.Text = "", "", ""
+        setStatus((existed and "Updated " or "Added ") .. name .. " (" .. TYPE_LABEL[t] .. ")")
+        UI.CreateBtn.Text = "Create animation"
+        creating = false
+    end)
 end)
 
-removeTabButton.MouseButton1Click:Connect(function()
-    addContent.Visible = false
-    removeContent.Visible = true
-    addTabButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-    removeTabButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-    actionButton.Text = "Remove Anim"
-    FIVEHUNDREDCIGARETTES(removeSearchBox.Text)
-end)
+-- =====================================================================
+--                           TAB: CONFIGS
+-- =====================================================================
+local ConfigsPage = makePage("Configs")
+local selectedConfig = nil
 
-removeSearchBox:GetPropertyChangedSignal("Text"):Connect(function()
-    FIVEHUNDREDCIGARETTES(removeSearchBox.Text)
-end)
+-- левая колонка: список
+UI.CfgLeft = Panel({Size = UDim2.new(0.42, -5, 1, 0), Parent = ConfigsPage}, {Pad(12, 12, 12, 12)})
+Label({Text = "Configs", Font = Enum.Font.GothamBold, TextSize = 15, Size = UDim2.new(1, -80, 0, 18), Parent = UI.CfgLeft})
+UI.CfgCount = Label({Text = "", TextSize = 11, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(1, -80, 0, 0), Size = UDim2.new(0, 80, 0, 18), Parent = UI.CfgLeft})
+UI.CfgNameBox = Input(UI.CfgLeft, {PlaceholderText = "New config name", Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, -78, 0, 32)})
+UI.CfgSaveBtn = Button({Text = "Save", Position = UDim2.new(1, -70, 0, 26), Size = UDim2.new(0, 70, 0, 32), Parent = UI.CfgLeft}, "accent")
+UI.CfgScroll = Scroll({Position = UDim2.fromOffset(0, 66), Size = UDim2.new(1, 0, 1, -66 - 40), Parent = UI.CfgLeft}, {List(nil, 6)})
+UI.CfgEmpty = Label({
+    Text = "No configs yet.\nPick animations and press Save.", TextSize = 12, TextColor3 = Theme.Muted, TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromOffset(0, 80), Size = UDim2.new(1, 0, 0, 40), Visible = false, Parent = UI.CfgLeft,
+})
+UI.ImportBox = Input(UI.CfgLeft, {PlaceholderText = "Paste config code...", Position = UDim2.new(0, 0, 1, -32), Size = UDim2.new(1, -78, 0, 32)})
+UI.ImportBtn = Button({Text = "Import", TextSize = 12, Position = UDim2.new(1, -70, 1, -32), Size = UDim2.new(0, 70, 0, 32), Parent = UI.CfgLeft}, "ghost")
 
+-- правая колонка: детали выбранного конфига
+UI.CfgRight = Panel({Position = UDim2.new(0.42, 5, 0, 0), Size = UDim2.new(0.58, -5, 1, 0), Parent = ConfigsPage})
+UI.CfgDetailsEmpty = Label({
+    Text = "Select a config on the left\nor save your current animations as a new one.", TextSize = 12, TextColor3 = Theme.Muted,
+    TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1), Parent = UI.CfgRight,
+})
+UI.CfgDetails = Scroll({Size = UDim2.fromScale(1, 1), Visible = false, Parent = UI.CfgRight}, {Pad(12, 12, 12, 12), List(nil, 8)})
 
-local function REFREHSTHEMAINBUTTONS()
-    for _, btn in ipairs(buttons) do
-        if btn and btn.Parent then btn:Destroy() end
+UI.CfgHeader = New("Frame", {Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, LayoutOrder = 1, Parent = UI.CfgDetails})
+UI.CfgTitle = New("TextBox", {
+    BackgroundTransparency = 1, Size = UDim2.new(1, -44, 0, 22), Font = Enum.Font.GothamBold, TextSize = 16,
+    TextColor3 = Theme.Text, Text = "", ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+    PlaceholderText = "Config name", PlaceholderColor3 = Theme.Muted, ClipsDescendants = true, Parent = UI.CfgHeader,
+})
+UI.CfgMeta = Label({Text = "", TextSize = 11, TextColor3 = Theme.SubText, RichText = true, Position = UDim2.fromOffset(0, 24), Size = UDim2.new(1, -44, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd, Parent = UI.CfgHeader})
+UI.CfgStar = Button({Text = "☆", TextSize = 18, Position = UDim2.new(1, -34, 0, 4), Size = UDim2.fromOffset(34, 32), Parent = UI.CfgHeader}, "ghost")
+
+UI.CfgSlots = New("Frame", {Size = UDim2.new(1, 0, 0, 8 * 22 + 7 * 2), BackgroundTransparency = 1, LayoutOrder = 2, Parent = UI.CfgDetails}, {List(nil, 2)})
+UI.CfgSlotRows = {}
+for i, t in ipairs(ANIM_TYPES) do
+    local row = New("Frame", {Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = Theme.Panel2, BackgroundTransparency = 0.4, LayoutOrder = i, Parent = UI.CfgSlots}, {Corner(6)})
+    New("Frame", {Size = UDim2.fromOffset(3, 10), Position = UDim2.new(0, 7, 0.5, -5), BackgroundColor3 = TypeColor[t], BorderSizePixel = 0, Parent = row}, {Round()})
+    Label({Text = TYPE_LABEL[t], Font = Enum.Font.GothamBold, TextSize = 11, Position = UDim2.fromOffset(17, 0), Size = UDim2.new(0, 70, 1, 0), Parent = row})
+    local nameL = Label({Text = "", TextSize = 11, Position = UDim2.fromOffset(90, 0), Size = UDim2.new(1, -206, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row})
+    local idL = Label({Text = "", TextSize = 10, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.new(1, -112, 0, 0), Size = UDim2.new(0, 104, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row})
+    UI.CfgSlotRows[t] = {name = nameL, id = idL}
+end
+
+UI.CfgActions = New("Frame", {Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 3, Parent = UI.CfgDetails}, {List(Enum.FillDirection.Horizontal, 6)})
+UI.CfgLoadBtn = Button({Text = "Load", Size = UDim2.new(0.31, -5, 1, 0), LayoutOrder = 1, Parent = UI.CfgActions}, "accent")
+UI.CfgOverBtn = Button({Text = "Overwrite", TextSize = 12, Size = UDim2.new(0.23, -5, 1, 0), LayoutOrder = 2, Parent = UI.CfgActions}, "ghost")
+UI.CfgExportBtn = Button({Text = "Export", TextSize = 12, Size = UDim2.new(0.23, -5, 1, 0), LayoutOrder = 3, Parent = UI.CfgActions}, "ghost")
+UI.CfgDeleteBtn = Button({Text = "Delete", TextSize = 12, Size = UDim2.new(0.23, -5, 1, 0), LayoutOrder = 4, Parent = UI.CfgActions}, "danger")
+
+local cfgCards = {}
+
+local function fmtTime(t)
+    local ok, s = pcall(os.date, "%d.%m.%y %H:%M", t)
+    return ok and s or "?"
+end
+
+local function refreshConfigDetails()
+    local cfg = selectedConfig and Configs.list[selectedConfig]
+    UI.CfgDetails.Visible = cfg ~= nil
+    UI.CfgDetailsEmpty.Visible = cfg == nil
+    if not cfg then return end
+    UI.CfgTitle.Text = selectedConfig
+    local meta = string.format("%d/8 slots  ·  updated %s", Util.countSlots(cfg.anims), fmtTime(cfg.updated))
+    if Configs.isCurrent(selectedConfig) then meta = meta .. '  ·  <font color="#48D68C">active</font>' end
+    UI.CfgMeta.Text = meta
+    local isAuto = Configs.autoload == selectedConfig
+    UI.CfgStar.Text = isAuto and "★" or "☆"
+    UI.CfgStar.TextColor3 = isAuto and Theme.Warn or Theme.SubText
+    for _, t in ipairs(ANIM_TYPES) do
+        local v = cfg.anims[t]
+        local row = UI.CfgSlotRows[t]
+        if v ~= nil then
+            row.name.Text = cfg.names[t] or resolveName(t, v) or "Custom"
+            row.name.TextColor3 = Theme.Text
+            row.id.Text = type(v) == "table" and (v[1] .. (v[2] ~= v[1] and (" / " .. v[2]) or "")) or tostring(v)
+        else
+            row.name.Text = "Default"
+            row.name.TextColor3 = Theme.Muted
+            row.id.Text = ""
+        end
     end
-    buttons = {}
-    createdSet = {}
+end
 
-    local function addAnimButton(name, animType, id)
-    if string.find(name, "%[VOTE%]") and game.PlaceId ~= 7041939546 then
+local function selectConfig(name)
+    selectedConfig = name
+    for n, card in pairs(cfgCards) do
+        local active = n == name
+        Tween(card.stroke, 0.15, {Color = active and Theme.Accent or Theme.Stroke, Transparency = active and 0 or 0.6})
+        Tween(card.button, 0.15, {BackgroundColor3 = active and Theme.Accent:Lerp(Theme.Panel2, 0.82) or Theme.Panel2})
+    end
+    refreshConfigDetails()
+end
+
+refreshConfigList = function()
+    for _, card in pairs(cfgCards) do card.button:Destroy() end
+    table.clear(cfgCards)
+    if selectedConfig and not Configs.list[selectedConfig] then selectedConfig = nil end
+    local names = Configs.sortedNames()
+    for i, name in ipairs(names) do
+        local cfg = Configs.list[name]
+        local btn = New("TextButton", {
+            AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Panel2, Size = UDim2.new(1, -4, 0, 46),
+            LayoutOrder = i, Parent = UI.CfgScroll,
+        }, {Corner(8)})
+        local stroke = Stroke(Theme.Stroke, 1, 0.6)
+        stroke.Parent = btn
+        Label({Text = name, Font = Enum.Font.GothamBold, TextSize = 13, Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -40, 0, 18), TextTruncate = Enum.TextTruncate.AtEnd, Parent = btn})
+        local sub = string.format("%d/8 slots  ·  %s", Util.countSlots(cfg.anims), fmtTime(cfg.updated))
+        if Configs.isCurrent(name) then sub = sub .. '  ·  <font color="#48D68C">active</font>' end
+        Label({Text = sub, TextSize = 11, TextColor3 = Theme.SubText, RichText = true, Position = UDim2.fromOffset(12, 24), Size = UDim2.new(1, -40, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd, Parent = btn})
+        if Configs.autoload == name then
+            Label({Text = "★", TextSize = 16, TextColor3 = Theme.Warn, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.new(1, -32, 0, 0), Size = UDim2.new(0, 28, 1, 0), Parent = btn})
+        end
+        btn.MouseButton1Click:Connect(function() selectConfig(name) end)
+        cfgCards[name] = {button = btn, stroke = stroke}
+    end
+    UI.CfgCount.Text = #names .. " saved"
+    UI.CfgEmpty.Visible = #names == 0
+    selectConfig(selectedConfig)
+end
+
+local pendingOverwrite, pendingToken = nil, 0
+UI.CfgSaveBtn.MouseButton1Click:Connect(function()
+    local name = Configs.sanitize(UI.CfgNameBox.Text)
+    if name == "" then name = Configs.uniqueName("Config " .. (Configs.count() + 1)) end
+    if Configs.list[name] and pendingOverwrite ~= name then
+        pendingOverwrite = name
+        pendingToken += 1
+        local my = pendingToken
+        UI.CfgSaveBtn.Text = "Replace?"
+        setStatus("'" .. name .. "' already exists — press again to overwrite", "warn")
+        task.delay(2.5, function()
+            if pendingToken == my then
+                pendingOverwrite = nil
+                UI.CfgSaveBtn.Text = "Save"
+            end
+        end)
         return
     end
+    pendingOverwrite = nil
+    pendingToken += 1
+    UI.CfgSaveBtn.Text = "Save"
+    local ok, how, finalName = Configs.saveCurrent(name)
+    if not ok then setStatus(how, "error") return end
+    UI.CfgNameBox.Text = ""
+    refreshConfigList()
+    selectConfig(finalName)
+    setStatus(string.format("Config '%s' %s  ·  %d/8 slots", finalName, how, Util.countSlots(Configs.list[finalName].anims)))
+end)
 
-    local buttonText = name .. " - " .. animType
-    createTheButton(buttonText, function()
-        pcall(function()
-            setAnimation(animType, id)
-            NotifyAnim(animType, name, 1)
-        end)
-    end)
-end
-
-    -- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS [ iterate through Animations table and create buttons (ensures one per entry)
-    local typeOrder = {"Idle", "Walk", "Run", "Jump", "Fall", "Swim", "SwimIdle", "Climb"}
-
-local RunService = game:GetService("RunService")
-
-
-    local count = 0
-    for _, animType in ipairs(typeOrder) do
-        local anims = Animations[animType]
-        if anims then
-            for name, ids in pairs(anims) do
-                addAnimButton(name, animType, ids)
-                count += 1
-                if count >= 10 then
-                    count = 0
-                    RunService.RenderStepped:Wait()
-                end
-            end
-        end
-    end
-
-end
-
--- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS [ initial population of main buttons
-REFREHSTHEMAINBUTTONS()
-
--- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS [ Action button behavior
-actionButton.MouseButton1Click:Connect(function()
-    if addContent.Visible then
-        local name = nameTextBox.Text
-        function GetReal(id)
-    local ok, obj = pcall(function()
-        return game:GetObjects("rbxassetid://"..tostring(id))
-    end)
-    if ok and obj and #obj > 0 then
-        local anim = obj[1]
-        if anim:IsA("Animation") and anim.AnimationId ~= "" then
-            return tonumber(anim.AnimationId:match("%d+")) or id
-        end
-    end
-    return id
-end
-
-        local animId1 = GetReal(animIdTextBox1.Text)
-        local animId2 = GetReal(
-    (animIdTextBox2.Text ~= "" and animIdTextBox2.Text) 
-    or (animIdTextBox1.Text ~= "" and animIdTextBox1.Text) 
-    or 0
-)
-        local animType = animationTypes[currentTypeIndex]
-        if name ~= "" and animIdTextBox1.Text ~= "" then
-    if animType == "Idle" then
-        if animIdTextBox2.Text == "" then
-            Notify("Error", "For Idle, provide both AnimIDs", 3)
-            return
-        end
-        Animations[animType] = Animations[animType] or {}
-        Animations[animType][name] = {animId1, animId2}
+UI.CfgLoadBtn.MouseButton1Click:Connect(function()
+    if not selectedConfig then return end
+    if Configs.apply(selectedConfig) then
+        onStateChanged()
+        NotifyAnim("Config", selectedConfig, 1)
+        setStatus("Loaded config '" .. selectedConfig .. "'")
     else
-        Animations[animType] = Animations[animType] or {}
-        Animations[animType][name] = animId1
-    end
-    writefile("GreyLikesToSmellUrFeet.json", HttpService:JSONEncode(Animations))
-    Notify("Added", name .. " to " .. animType, 3)
-    nameTextBox.Text = ""
-    animIdTextBox1.Text = ""
-    animIdTextBox2.Text = ""
-    REFREHSTHEMAINBUTTONS()
-else
-    Notify("Error", "Fill all fields", 3)
-end
-    elseif removeContent.Visible then
-        if URADOPTED then
-            Animations[URADOPTED.type][URADOPTED.name] = nil
-            writefile("GreyLikesToSmellUrFeet.json", HttpService:JSONEncode(Animations))
-            Notify("Removed", URADOPTED.name .. " from " .. URADOPTED.type, 3)
-            URADOPTED = nil
-            if HUHGO then
-                HUHGO.BackgroundColor3 = Color3.fromRGB(60,60,60)
-                HUHGO = nil
-            end
-            FIVEHUNDREDCIGARETTES(removeSearchBox.Text)
-            REFREHSTHEMAINBUTTONS()
-        else
-            Notify("Error", "Select an animation to remove", 3)
-        end
+        setStatus("Could not load config", "error")
     end
 end)
 
-
-local managerTweenInfo = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-local function USELESSASfun()
-    local targetXScale = frame.Position.X.Scale
-    local targetXOffset = frame.Position.X.Offset + frame.Size.X.Offset + 10
-    local targetYScale = frame.Position.Y.Scale
-    local targetYOffset = frame.Position.Y.Offset
-    managerFrame.Position = UDim2.new(targetXScale, targetXOffset, targetYScale, targetYOffset)
-end
-
-local function tweenManagerToAdjacent()
-    local targetPos = UDim2.new(frame.Position.X.Scale, frame.Position.X.Offset + frame.Size.X.Offset + 10, frame.Position.Y.Scale, frame.Position.Y.Offset)
-    local tween = TweenService:Create(managerFrame, managerTweenInfo, {Position = targetPos})
-    tween:Play()
-end
-
-local RunService = game:GetService("RunService")
-
-local function updateManagerPosition()
-    local targetPos = UDim2.new(frame.Position.X.Scale, frame.Position.X.Offset + frame.Size.X.Offset + 10, frame.Position.Y.Scale, frame.Position.Y.Offset)
-    
-    
-    managerFrame:SetAttribute("TargetPosition", targetPos)
-end
-
-
-local function lerpPosition()
-    local targetPos = managerFrame:GetAttribute("TargetPosition")
-    if targetPos then
-        local currentPos = managerFrame.Position
-        local lerpSpeed = 0.1 -- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS [ Adjust this value (0-1) for faster/slower lerping
-        
-        
-
-        local newXScale = currentPos.X.Scale + (targetPos.X.Scale - currentPos.X.Scale) * lerpSpeed
-        local newXOffset = currentPos.X.Offset + (targetPos.X.Offset - currentPos.X.Offset) * lerpSpeed
-        local newYScale = currentPos.Y.Scale + (targetPos.Y.Scale - currentPos.Y.Scale) * lerpSpeed
-        local newYOffset = currentPos.Y.Offset + (targetPos.Y.Offset - currentPos.Y.Offset) * lerpSpeed
-        
-        managerFrame.Position = UDim2.new(newXScale, newXOffset, newYScale, newYOffset)
-    end
-end
-
-
-frame:GetPropertyChangedSignal("Position"):Connect(updateManagerPosition)
-frame:GetPropertyChangedSignal("Size"):Connect(updateManagerPosition)
-
-
-RunService.Heartbeat:Connect(lerpPosition)
-
-
-updateManagerPosition()
-
-
-local normalSize = getScaledSize(0.3, 0.4)
-local normalPosition = UDim2.new(0.5, -normalSize.X.Offset / 2, 0.5, -normalSize.Y.Offset / 2)
-local smallerSize = getScaledSize(0.15, 0.2)
-local smallerPosition = UDim2.new(0.5, -smallerSize.X.Offset / 2, 0.5, -smallerSize.Y.Offset / 2)
-local isSmall = false
-local clickCount = 0
-local doubleClickTweenInfo = TweenInfo.new(0.18, Enum.EasingStyle.Bounce, Enum.EasingDirection.Out)
-
-local function handleDoubleClick()
-    if isSmall then
-        
-        frame.Size = normalSize
-        frame.Position = normalPosition
-        scrollFrame.Visible = true
-        searchBar.Visible = true
-        baltLabel.Size = labelSize
-        
-        managerFrame.Visible = true
-        USELESSASfun()
+withConfirm(UI.CfgOverBtn, "Sure?", function()
+    if not selectedConfig then return end
+    local ok, how, finalName = Configs.saveCurrent(selectedConfig)
+    if ok then
+        refreshConfigList()
+        setStatus("Config '" .. finalName .. "' overwritten with current animations")
     else
-        
-        frame.Size = smallerSize
-        frame.Position = smallerPosition
-        scrollFrame.Visible = false
-        searchBar.Visible = false
-        baltLabel.Size = UDim2.new(1, 0, 1, 0)
-        
-        managerFrame.Visible = false
-    end
-    isSmall = not isSmall
-end
-
-frame.MouseButton1Click:Connect(function()
-    clickCount += 1
-    if clickCount == 1 then
-        task.delay(0.45, function()
-            clickCount = 0
-        end)
-    elseif clickCount == 2 then
-        handleDoubleClick()
-        clickCount = 0
+        setStatus(how, "error")
     end
 end)
 
-
-USELESSASfun()
-
-
-
-local function StopAnim()
-    local speaker = Players.LocalPlayer
-    local Char = speaker.Character or speaker.CharacterAdded:Wait()
-    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
-    if Hum then
-        for _, track in ipairs(Hum:GetPlayingAnimationTracks()) do
-            track:Stop(0)
-        end
+UI.CfgExportBtn.MouseButton1Click:Connect(function()
+    if not selectedConfig then return end
+    local code = Configs.export(selectedConfig)
+    if not code then setStatus("Export failed", "error") return end
+    if setclip and pcall(setclip, code) then
+        setStatus("Config code copied to clipboard", "info")
+    else
+        UI.ImportBox.Text = code
+        setStatus("Clipboard unavailable — code placed into the import field", "warn")
     end
+end)
+
+withConfirm(UI.CfgDeleteBtn, "Sure?", function()
+    if not selectedConfig then return end
+    local name = selectedConfig
+    Configs.delete(name)
+    selectedConfig = nil
+    refreshConfigList()
+    setStatus("Deleted config '" .. name .. "'", "warn")
+end)
+
+UI.CfgStar.MouseButton1Click:Connect(function()
+    if not selectedConfig then return end
+    local on = Configs.toggleAutoload(selectedConfig)
+    refreshConfigList()
+    setStatus(on and ("Autoload: '" .. selectedConfig .. "' will apply on every inject") or "Autoload disabled", "info")
+end)
+
+UI.CfgTitle.FocusLost:Connect(function()
+    if not selectedConfig then return end
+    local ok, res = Configs.rename(selectedConfig, UI.CfgTitle.Text)
+    if ok then
+        if res ~= selectedConfig then
+            selectedConfig = res
+            refreshConfigList()
+            setStatus("Renamed to '" .. res .. "'")
+        end
+    else
+        UI.CfgTitle.Text = selectedConfig
+        setStatus(res, "error")
+    end
+end)
+
+UI.ImportBtn.MouseButton1Click:Connect(function()
+    local text = UI.ImportBox.Text
+    if Util.trim(text) == "" and getclipboard then
+        local ok, clip = pcall(getclipboard)
+        if ok and type(clip) == "string" then text = clip end
+    end
+    local ok, res = Configs.import(text)
+    if ok then
+        UI.ImportBox.Text = ""
+        refreshConfigList()
+        selectConfig(res)
+        setStatus("Imported config '" .. res .. "'")
+    else
+        setStatus(res, "error")
+    end
+end)
+
+UI.SideSave.MouseButton1Click:Connect(function()
+    selectTab("Configs")
+    task.wait(0.05)
+    pcall(function() UI.CfgNameBox:CaptureFocus() end)
+end)
+
+tabCallbacks.Configs = function() refreshConfigList() end
+
+onStateChanged = function()
+    for _, e in ipairs(AnimEntries) do styleEntry(e) end
+    updateSidebar()
+    if currentTab == "Configs" then refreshConfigList() end
 end
 
-local function refresh()
-    local player = game.Players.LocalPlayer
-    local character = player.Character or player.CharacterAdded:wait(0.1)
-    local humanoid = character:WaitForChild("Humanoid")
-    humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
-end
+-- =====================================================================
+--                     КНОПКА ОТКРЫТИЯ + ПОКАЗ / СКРЫТИЕ
+-- =====================================================================
+local function openBaseScale() return math.clamp(baseScale, 0.8, 1.1) end
 
-local function refreshswim()
-    local player = game.Players.LocalPlayer
-    local character = player.Character or player.CharacterAdded:wait(0.1)
-    local humanoid = character:WaitForChild("Humanoid")
-    humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-    task.wait(0.1)
-    humanoid:ChangeState(Enum.HumanoidStateType.Swimming)
-end
+UI.OpenHolder = New("Frame", {
+    Name = "OpenButton", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 52, 0.5, 0),
+    Size = UDim2.fromOffset(56, 56), BackgroundTransparency = 1, ZIndex = 20, Parent = gui,
+})
+UI.OpenScale = New("UIScale", {Scale = openBaseScale(), Parent = UI.OpenHolder})
+UI.OpenGlow = New("ImageLabel", {
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, 40, 1, 40),
+    BackgroundTransparency = 1, Image = SHADOW_IMG, ImageColor3 = Theme.Accent, ImageTransparency = 0.45,
+    ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(49, 49, 450, 450), ZIndex = 20, Parent = UI.OpenHolder,
+})
+UI.OpenBtn = New("TextButton", {
+    Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), AutoButtonColor = false, Text = "",
+    ZIndex = 21, Parent = UI.OpenHolder,
+}, {Corner(17)})
+UI.OpenRing = Gradient(Theme.Accent, Theme.Accent2, 45)
+UI.OpenRing.Parent = UI.OpenBtn
+UI.OpenInner = New("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, -6, 1, -6),
+    BackgroundColor3 = Theme.Bg, BackgroundTransparency = 0.08, ZIndex = 22, Parent = UI.OpenBtn,
+}, {Corner(14)})
+UI.OpenIcon = Label({
+    Text = "B", Font = Enum.Font.GothamBlack, TextSize = 26, TextXAlignment = Enum.TextXAlignment.Center,
+    Size = UDim2.fromScale(1, 1), TextColor3 = Color3.new(1, 1, 1), ZIndex = 23, Parent = UI.OpenInner,
+}, {Gradient(Theme.Accent2, Theme.Accent, 90)})
+UI.OpenDot = New("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -5, 0, 5), Size = UDim2.fromOffset(12, 12),
+    BackgroundColor3 = Theme.Success, ZIndex = 24, Parent = UI.OpenHolder,
+}, {Round(), Stroke(Theme.Bg, 2, 0)})
+UI.OpenTip = Label({
+    Text = "Balt  ·  RShift", Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center,
+    AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(1, 12, 0.5, 0), Size = UDim2.fromOffset(104, 26),
+    BackgroundColor3 = Theme.Panel, BackgroundTransparency = 1, TextTransparency = 1, ZIndex = 25, Parent = UI.OpenHolder,
+}, {Corner(8)})
 
-local function refreshclimb()
-    local player = game.Players.LocalPlayer
-    local character = player.Character or player.CharacterAdded:wait(0.1)
-    local humanoid = character:WaitForChild("Humanoid")
-    humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-    task.wait(0.1)
-    humanoid:ChangeState(Enum.HumanoidStateType.Climbing)
-end
-
-local function ResetIdle()
-    local speaker = Players.LocalPlayer
-    local Char = speaker.Character
-    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
-    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
-    pcall(function()
-        local Animate = Char.Animate
-        Animate.idle.Animation1.AnimationId = "http://www.roblox.com/asset/?id=0"
-        Animate.idle.Animation2.AnimationId = "http://www.roblox.com/asset/?id=0"
-    end)
-end
-
-local function ResetWalk()
-    local speaker = Players.LocalPlayer
-    local Char = speaker.Character
-    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
-    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
-    pcall(function()
-        local Animate = Char.Animate
-        Animate.walk.WalkAnim.AnimationId = "http://www.roblox.com/asset/?id=0"
-    end)
-end
-
-local function ResetRun()
-    local speaker = Players.LocalPlayer
-    local Char = speaker.Character
-    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
-    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
-    pcall(function()
-        local Animate = Char.Animate
-        Animate.run.RunAnim.AnimationId = "http://www.roblox.com/asset/?id=0"
-    end)
-end
-
-local function ResetJump()
-    local speaker = Players.LocalPlayer
-    local Char = speaker.Character
-    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
-    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
-    pcall(function()
-        local Animate = Char.Animate
-        Animate.jump.JumpAnim.AnimationId = "http://www.roblox.com/asset/?id=0"
-    end)
-end
-
-local function ResetFall()
-    local speaker = Players.LocalPlayer
-    local Char = speaker.Character
-    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
-    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
-    pcall(function()
-        local Animate = Char.Animate
-        Animate.fall.FallAnim.AnimationId = "http://www.roblox.com/asset/?id=0"
-    end)
-end
-
-local function ResetSwim()
-    local speaker = Players.LocalPlayer
-    local Char = speaker.Character
-    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
-    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
-    pcall(function()
-        local Animate = Char.Animate
-        if Animate.swim then Animate.swim.Swim.AnimationId = "http://www.roblox.com/asset/?id=0" end
-    end)
-end
-
-local function ResetSwimIdle()
-    local speaker = Players.LocalPlayer
-    local Char = speaker.Character
-    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
-    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
-    pcall(function()
-        local Animate = Char.Animate
-        if Animate.swimidle then Animate.swimidle.SwimIdle.AnimationId = "http://www.roblox.com/asset/?id=0" end
-    end)
-end
-
-local function ResetClimb()
-    local speaker = Players.LocalPlayer
-    local Char = speaker.Character
-    local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
-    for _, v in next, Hum:GetPlayingAnimationTracks() do v:Stop(0) end
-    pcall(function()
-        local Animate = Char.Animate
-        Animate.climb.ClimbAnim.AnimationId = "http://www.roblox.com/asset/?id=0"
-    end)
-end
-
-
-local function freeze()
-    local player = cloneref(game:GetService("Players")).LocalPlayer
-    local character = player.Character or player.CharacterAdded:Wait()
-    local humanoid = character:WaitForChild("Humanoid")
-    humanoid.PlatformStand = true
-    if player and player.Character then
-        task.spawn(function()
-            for i, part in ipairs(player.Character:GetDescendants()) do
-                if part:IsA("BasePart") and not part.Anchored then
-                    part.Anchored = true
-                end
-            end
+local windowOpen = true
+local winTween
+local function setWindowOpen(open)
+    windowOpen = open
+    if winTween then winTween:Cancel() end
+    Tween(UI.OpenDot, 0.2, {BackgroundColor3 = open and Theme.Success or Theme.Muted})
+    if open then
+        UI.Root.Visible = true
+        UI.RootScale.Scale = baseScale * 0.9
+        winTween = Tween(UI.RootScale, 0.32, {Scale = baseScale}, Enum.EasingStyle.Back)
+    else
+        winTween = Tween(UI.RootScale, 0.15, {Scale = baseScale * 0.85}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        winTween.Completed:Connect(function(state)
+            if state == Enum.PlaybackState.Completed and not windowOpen then UI.Root.Visible = false end
         end)
     end
 end
-local function unfreeze()
-    local player = cloneref(game:GetService("Players")).LocalPlayer
-    local character = player.Character or player.CharacterAdded:Wait()
-    local humanoid = character:WaitForChild("Humanoid")
-    humanoid.PlatformStand = false
-    if player and player.Character then
-        task.spawn(function()
-            for i, part in ipairs(player.Character:GetDescendants()) do
-                if part:IsA("BasePart") and part.Anchored then
-                    part.Anchored = false
+local function toggleWindow()
+    setWindowOpen(not windowOpen)
+    local s = openBaseScale()
+    UI.OpenScale.Scale = s * 0.88
+    Tween(UI.OpenScale, 0.35, {Scale = s}, Enum.EasingStyle.Back)
+end
+
+UI.OpenBtn.MouseEnter:Connect(function()
+    Tween(UI.OpenScale, 0.2, {Scale = openBaseScale() * 1.07}, Enum.EasingStyle.Back)
+    Tween(UI.OpenGlow, 0.2, {ImageTransparency = 0.2})
+    Tween(UI.OpenTip, 0.2, {BackgroundTransparency = 0.1, TextTransparency = 0})
+end)
+UI.OpenBtn.MouseLeave:Connect(function()
+    Tween(UI.OpenScale, 0.2, {Scale = openBaseScale()})
+    Tween(UI.OpenGlow, 0.2, {ImageTransparency = 0.45})
+    Tween(UI.OpenTip, 0.2, {BackgroundTransparency = 1, TextTransparency = 1})
+end)
+
+makeDraggable(UI.OpenBtn, UI.OpenHolder, toggleWindow)
+makeDraggable(UI.TopBar, UI.Root)
+UI.HideBtn.MouseButton1Click:Connect(function() setWindowOpen(false) end)
+
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then toggleWindow() end
+end))
+
+-- плавно вращающийся градиент на кнопке
+track(RunService.Heartbeat:Connect(function()
+    UI.OpenRing.Rotation = (os.clock() * 50) % 360
+end))
+
+track(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+    baseScale = computeScale()
+    if windowOpen then UI.RootScale.Scale = baseScale end
+    UI.OpenScale.Scale = openBaseScale()
+end))
+
+-- =====================================================================
+--                    НАПОЛНЕНИЕ СПИСКА + ОНЛАЙН-БАЗА
+-- =====================================================================
+local EMOTES = {
+    {"Dance 1", 12521009666}, {"Dance 2", 12521169800}, {"Dance 3", 12521178362},
+    {"Cheer", 12521021991}, {"Laugh", 12521018724}, {"Point", 12521007694}, {"Wave", 12521004586},
+}
+local DONATES = {{20, 1131371530}, {200, 1131065702}, {183, 1129915318}, {2000, 1128299749}}
+
+local function buildAnimList()
+    -- снимок базы, чтобы онлайн-обновление не ломало обход таблиц
+    local snapshot = {}
+    for _, t in ipairs(ANIM_TYPES) do
+        local db = Animations[t]
+        if type(db) == "table" then
+            for name, data in pairs(db) do
+                if type(name) == "string" and Util.allowedName(name) then
+                    table.insert(snapshot, {t, name, data})
                 end
             end
-        end)
-    end
-end
-
-local function saveLastAnimations(lasyAnimations)
-    local data = HttpService:JSONEncode(lastAnimations)
-    pcall(function() writefile(CONFIG_FILE, data) end)
-end
-
- 
- 
- 
- -- DOWN HERE LOL
-
-function setAnimation(animationType, animationId)
-
-
-    if type(animationId) ~= "table" and type(animationId) ~= "string" then return end
-    local player = Players.LocalPlayer
-    if not player.Character then return end
-    local Char = player.Character
-    local Animate = Char:FindFirstChild("Animate")
-    if not Animate then return end
-
-    freeze()
-    wait(0.1)
-
-    local success, err = pcall(function()
-        if animationType == "Idle" then
-            lastAnimations.Idle = animationId
-            ResetIdle()
-            Animate.idle.Animation1.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId[1]
-            Animate.idle.Animation2.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId[2]
-            refresh()
-        elseif animationType == "Walk" then
-            lastAnimations.Walk = animationId
-            ResetWalk()
-            Animate.walk.WalkAnim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
-            refresh()
-        elseif animationType == "Run" then
-            lastAnimations.Run = animationId
-            ResetRun()
-            Animate.run.RunAnim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
-            refresh()
-        elseif animationType == "Jump" then
-            lastAnimations.Jump = animationId
-            ResetJump()
-            Animate.jump.JumpAnim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
-            refresh()
-        elseif animationType == "Fall" then
-            lastAnimations.Fall = animationId
-            ResetFall()
-            Animate.fall.FallAnim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
-            refresh()
-        elseif animationType == "Swim" and Animate:FindFirstChild("swim") then
-            lastAnimations.Swim = animationId
-            ResetSwim()
-            Animate.swim.Swim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
-            refreshswim()
-        elseif animationType == "SwimIdle" and Animate:FindFirstChild("swimidle") then
-            lastAnimations.SwimIdle = animationId
-            ResetSwimIdle()
-            Animate.swimidle.SwimIdle.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
-            refreshswim()
-        elseif animationType == "Climb" then
-            lastAnimations.Climb = animationId
-            ResetClimb()
-            Animate.climb.ClimbAnim.AnimationId = "http://www.roblox.com/asset/?id=" .. animationId
-            refreshclimb()
-        end
-        saveLastAnimations(lastAnimations)
-    end)
-
-    if not success then
-        warn("Failed to set animation:", err)
-    end
-
-    wait(0.1)
-    unfreeze() -- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS 
-end
-
--- funS funS STUPID funS funS fun ALL funS FIVE HUNDRED funS 
-local function PlayEmote(animationId)
-    StopAnim()
-    local player = Players.LocalPlayer
-    local character = player.Character or player.CharacterAdded:wait(0.1)
-    local humanoid = character:WaitForChild("Humanoid")
-    local animation = Instance.new("Animation")
-    animation.AnimationId = "rbxassetid://" .. animationId
-    local animationTrack = humanoid:LoadAnimation(animation)
-    animationTrack:Play()
-    local function onMoved()
-        local moveDirection = humanoid.MoveDirection
-        if moveDirection.Magnitude > 0 then
-            animationTrack:Stop()
         end
     end
-    local checkMovement
-    checkMovement = game:GetService("RunService").RenderStepped:Connect(onMoved)
-end
-
-
-
-local function Buy(gamePassID)
-    local MarketplaceService = game:GetService("MarketplaceService")
-    local success, _ = pcall(function()
-        MarketplaceService:PromptGamePassPurchase(game:GetService("Players").LocalPlayer, gamePassID)
-    end)
-    if not success then
-        setclipboard("https://www.roblox.com/game-pass/" .. gamePassID)
-        Notify("Copied", "Gamepass Link", 5)
+    for i, item in ipairs(snapshot) do
+        if not running then return end
+        createEntry("anim", item[1], item[2], item[3])
+        if i % 40 == 0 then
+            reorderEntries()
+            applyFilter(false)
+            RunService.Heartbeat:Wait()
+        end
     end
+    for _, em in ipairs(EMOTES) do createEntry("emote", "Emote", em[1], em[2]) end
+    for _, d in ipairs(DONATES) do createEntry("donate", "Donate", "Donate " .. d[1] .. " Robux", d[2]) end
+    reorderEntries()
+    applyFilter(false)
+    updateSidebar()
 end
 
-local function AddEmote(name, id)
-    
-    createTheButton(name .. " - Emote", function() PlayEmote(id) end)
+local function compareAnimData(a, b)
+    if type(a) ~= type(b) then return false end
+    if type(a) == "table" then
+        if #a ~= #b then return false end
+        for i = 1, #a do
+            if tostring(a[i]) ~= tostring(b[i]) then return false end
+        end
+        return true
+    end
+    return tostring(a) == tostring(b)
 end
 
-local function AddDonate(Price, Id)
-    createTheButton("Donate " .. Price .. " Robux", function() Buy(Id) end)
-end
-
-
-
-AddDonate(20, 1131371530)
-AddDonate(200, 1131065702)
-AddDonate(183, 1129915318)
-AddDonate(2000, 1128299749)
-AddEmote("Dance 1", 12521009666)
-AddEmote("Dance 2", 12521169800)
-AddEmote("Dance 3", 12521178362)
-AddEmote("Cheer", 12521021991)
-AddEmote("Laugh", 12521018724)
-AddEmote("Point", 12521007694)
-AddEmote("Wave", 12521004586)
-
-
--- Add this near the top where you load animations
-local fileAnimations = {} -- Store the original file content for comparison
-
--- Modify the animation loading section
-if isfile("GreyLikesToSmellUrFeet.json") then
-    local data = readfile("GreyLikesToSmellUrFeet.json")
-    fileAnimations = HttpService:JSONDecode(data) -- Store for comparison
-    Animations = HttpService:JSONDecode(data) -- Use for current operations
-    Notify("Loaded", "Animations from GreyLikesToSmellUrFeet.json", 3)
-else
-    writefile("GreyLikesToSmellUrFeet.json", HttpService:JSONEncode(OriginalAnimations))
-    fileAnimations = HttpService:JSONDecode(HttpService:JSONEncode(OriginalAnimations)) -- Copy
-    Animations = OriginalAnimations
-    Notify("Saved", "Original animations to GreyLikesToSmellUrFeet.json", 3)
-end
-
--- Update the LoadAndUpdateAnimations function:
 local function LoadAndUpdateAnimations()
-    local onlineAnimations = {}
-    
-    -- Fetch online animations
-    local function fetchOnlineAnimations()
-        local success, result = pcall(function()
-            return game:HttpGet("https://raw.githubusercontent.com/Gazer-Ha/Gaze-stuff/refs/heads/main/Gaze%20Anim%20Database")
-        end)
-        
-        if success and result then
-            local func, err = loadstring(result)
-            if func then
-                local ok, data = pcall(func)
-                if ok and type(data) == "table" then
-                    return data
-                end
-            end
-        end
-        return nil
-    end
-    
-    onlineAnimations = fetchOnlineAnimations()
-    
-    if not onlineAnimations then
-        Notify("Database", "Failed to load online animations", 3)
+    local okGet, result = pcall(function()
+        return game:HttpGet("https://raw.githubusercontent.com/Gazer-Ha/Gaze-stuff/refs/heads/main/Gaze%20Anim%20Database")
+    end)
+    if not okGet or type(result) ~= "string" or not loadstring then
+        setStatus("Online database unavailable", "warn")
         return
     end
-    
-    local newAnimationsFound = 0
-    local updatedAnimations = 0
-    local hadChanges = false
-    
-    -- Helper function to compare animation data
-    local function compareAnimData(a, b)
-        if type(a) ~= type(b) then
-            return false
-        end
-        if type(a) == "table" then
-            if #a ~= #b then return false end
-            for i = 1, #a do
-                if tostring(a[i]) ~= tostring(b[i]) then
-                    return false
+    local fn = loadstring(result)
+    local okRun, online = false, nil
+    if fn then okRun, online = pcall(fn) end
+    if not okRun or type(online) ~= "table" then
+        setStatus("Online database unavailable", "warn")
+        return
+    end
+
+    local changed = {}
+    local newCount, updCount = 0, 0
+    for animType, typeAnims in pairs(online) do
+        if SLOTS[animType] and type(typeAnims) == "table" then
+            local fileType = fileAnimations[animType] or {}
+            for animName, animData in pairs(typeAnims) do
+                if type(animName) == "string" then
+                    local fileData = fileType[animName]
+                    if fileData == nil then
+                        newCount += 1
+                        table.insert(changed, {animType, animName, animData})
+                    elseif not compareAnimData(animData, fileData) then
+                        updCount += 1
+                        table.insert(changed, {animType, animName, animData})
+                    end
                 end
             end
-            return true
-        else
-            return tostring(a) == tostring(b)
         end
     end
-    
-    -- Compare online animations with what's in the FILE (not in-memory)
-    for animType, typeAnims in pairs(onlineAnimations) do
-        local fileTypeAnims = fileAnimations[animType] or {}
-        
-        for animName, animData in pairs(typeAnims) do
-            local fileData = fileTypeAnims[animName]
-            
-            if not fileData then
-                -- New animation not in the file
-                newAnimationsFound = newAnimationsFound + 1
-                hadChanges = true
-                -- Add to both in-memory and update fileAnimations
-                Animations[animType] = Animations[animType] or {}
-                Animations[animType][animName] = animData
-                
-                fileAnimations[animType] = fileAnimations[animType] or {}
-                fileAnimations[animType][animName] = animData
-                
-                Notify("New", animName .. " (" .. animType .. ")", 2)
-            elseif not compareAnimData(animData, fileData) then
-                -- Animation exists but is different in the online version
-                updatedAnimations = updatedAnimations + 1
-                hadChanges = true
-                -- Update both in-memory and fileAnimations
-                Animations[animType][animName] = animData
-                fileAnimations[animType][animName] = animData
-                
-                Notify("Updated", animName .. " (" .. animType .. ")", 2)
-            end
-        end
+
+    if #changed == 0 then
+        setStatus("Animation database is up to date", "info")
+        return
     end
-    
-    -- Only save and refresh if there were actual changes
-    if hadChanges then
-        -- Save the updated animations to file
-        writefile("GreyLikesToSmellUrFeet.json", HttpService:JSONEncode(Animations))
-        -- Also update fileAnimations to match
-        local newFileData = readfile("GreyLikesToSmellUrFeet.json")
-        fileAnimations = HttpService:JSONDecode(newFileData)
-        
-        REFREHSTHEMAINBUTTONS()
-        
-        Notify("Database Update", 
-            string.format("New: %d | Updated: %d", newAnimationsFound, updatedAnimations), 
-            5)
-    else
-        Notify("Database", "All animations are up to date!", 3)
+    for _, c in ipairs(changed) do
+        Animations[c[1]] = Animations[c[1]] or {}
+        Animations[c[1]][c[2]] = c[3]
+        if Util.allowedName(c[2]) then createEntry("anim", c[1], c[2], c[3]) end
     end
+    saveDatabase()
+    fileAnimations = Util.copy(Animations)
+    reorderEntries()
+    applyFilter(false)
+    onStateChanged()
+    manageDirty = true
+    if currentTab == "Creator" then refreshManageList() end
+    setStatus(string.format("Database updated  ·  %d new, %d changed", newCount, updCount), "info")
 end
 
+-- старт
+selectTab("Animation")
+setCategory("All")
+updateSidebar()
+setWindowOpen(true)
 
-LoadAndUpdateAnimations()
-
-Notify("PLEASE", "Donate me, im poor :(", 1)
-local lt = os.clock() - st
-Notify("loaded", string.format("in %.2f seconds.", lt), 5)
-Notify("small Anim Update", "Ah yes. fresh anims and RTHRO", 20)
+task.spawn(function()
+    buildAnimList()
+    setStatus(string.format("Loaded in %.2f s  ·  %d animations", os.clock() - st, #AnimEntries))
+    LoadAndUpdateAnimations()
 end)
+
+end)
+
+if not BaltOk then
+    warn("[Balt] " .. tostring(BaltErr))
+end
