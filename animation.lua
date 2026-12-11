@@ -1,3 +1,14 @@
+--[[
+    BALT · Animation Hub
+    Разделы:   Animation · Creator · Configs
+    Открыть / скрыть меню: плавающая кнопка "B" или RightShift
+
+    Файлы:
+      BaltAnimation.json          - текущие (последние применённые) анимации
+      BaltConfigs.json            - все сохранённые конфиги + автозагрузка
+      GreyLikesToSmellUrFeet.json - база анимаций (как и раньше)
+]]
+
 local BaltOk, BaltErr = pcall(function()
 
 local Players = game:GetService("Players")
