@@ -324,10 +324,11 @@ end
 --   Новый способ:
 --     1) новые анимации сначала предзагружаются (ContentProvider),
 --        старая анимация в это время продолжает играть;
---     2) id записываются в Animate (только реально изменившиеся);
---     3) Animate перезапускается, он сам сразу включает новые треки,
---        а они нормально реплицируются всем игрокам;
---     4) никаких freeze / anchor / PlatformStand / ChangeState.
+--     2) Animate выключается, все треки гасятся (без смешивания),
+--        записываются новые id, Animate включается заново и сразу
+--        проигрывает новые треки - они нормально реплицируются всем;
+--     3) никаких freeze / anchor / PlatformStand / ChangeState
+--        и никаких периодических перезапусков.
 -- =====================================================================
 local ContentProvider = game:GetService("ContentProvider")
 -- персонаж, у которого уже сняты дефолтные id (до этого в его Animate ничего не пишем)
@@ -384,8 +385,9 @@ local function preloadUrls(urls, timeout)
     end
 end
 
--- записывает id в Animate; сравнение только по числовому id. true = что-то изменилось
-local function writeSlotIds(Animate, restoreDefaults)
+-- записывает id в Animate; сравнение только по числовому id.
+-- dryRun = true -> только проверяет, есть ли что менять. true = есть отличия
+local function writeSlotIds(Animate, restoreDefaults, dryRun)
     local changed = false
     for _, t in ipairs(ANIM_TYPES) do
         local slot = SLOTS[t]
@@ -396,6 +398,7 @@ local function writeSlotIds(Animate, restoreDefaults)
                 local anim = set:FindFirstChild(animName)
                 local url = urls[i] or urls[1]
                 if anim and anim:IsA("Animation") and url and Util.cleanId(anim.AnimationId) ~= Util.cleanId(url) then
+                    if dryRun then return true end
                     pcall(function() anim.AnimationId = url end)
                     changed = true
                 end
@@ -405,20 +408,24 @@ local function writeSlotIds(Animate, restoreDefaults)
     return changed
 end
 
--- перезапуск Animate: гасим только его собственные треки (мягко) и запускаем скрипт заново
+-- Полная перезагрузка анимаций (проверенный способ, как в Infinite Yield):
+--   1) Animate выключается - он больше ни на что не реагирует;
+--   2) гасятся ВСЕ играющие треки, чтобы старые/дефолтные анимации
+--      не смешивались с новыми (из-за смешивания поза "не дотягивала");
+--   3) пока Animate выключен, записываются новые id;
+--   4) Animate включается и сразу проигрывает новые анимации на полную.
 local lastRestart = 0
-local function restartAnimate(character, Animate)
+local appliedAnimate = nil   -- Animate, в который мы уже применили анимации
+local function reloadAnimate(character, Animate, restoreDefaults)
     lastRestart = os.clock()
     local hum = character and character:FindFirstChildOfClass("Humanoid")
     local disabled = pcall(function() Animate.Disabled = true end)
     if hum then
         pcall(function()
-            for _, tr in ipairs(hum:GetPlayingAnimationTracks()) do
-                local a = tr.Animation
-                if a and a:IsDescendantOf(Animate) then tr:Stop(0.15) end
-            end
+            for _, tr in ipairs(hum:GetPlayingAnimationTracks()) do tr:Stop(0) end
         end)
     end
+    writeSlotIds(Animate, restoreDefaults)
     local restarted = false
     if disabled then
         task.wait()
@@ -427,10 +434,9 @@ local function restartAnimate(character, Animate)
     -- запасной путь (если исполнитель не даёт перезапустить скрипт)
     if not restarted and hum then
         pcall(function() Animate.Disabled = false end)
-        pcall(function()
-            hum:ChangeState(Enum.HumanoidStateType.Landed)
-        end)
+        pcall(function() hum:ChangeState(Enum.HumanoidStateType.Landed) end)
     end
+    appliedAnimate = Animate
 end
 
 -- opts: restoreDefaults (пустые слоты -> стандартные), preload (ждать предзагрузку), force
@@ -446,9 +452,10 @@ local function applyNow(character, opts)
         task.spawn(preloadUrls, urls, 0)
     end
     if not running or Animate.Parent ~= character then return false end
-    local changed = writeSlotIds(Animate, opts.restoreDefaults)
-    if changed or opts.force then
-        restartAnimate(character, Animate)
+    if opts.force or writeSlotIds(Animate, opts.restoreDefaults, true) then
+        reloadAnimate(character, Animate, opts.restoreDefaults)
+    else
+        appliedAnimate = Animate
     end
     return true
 end
@@ -701,8 +708,10 @@ track(LocalPlayer.CharacterAdded:Connect(function(character)
     end
 end))
 
--- watchdog: если игра сбросила id - тихо возвращаем их.
--- Сравнение по числовому id (без ложных срабатываний), перезапуск Animate не чаще раза в 5 сек.
+-- watchdog: следит, чтобы анимации не пропадали, но НИКОГДА не перебивает
+-- играющую анимацию периодическими перезапусками (из-за этого они обрывались).
+--   * игра сбросила id -> тихо возвращаем их (Animate сам подхватит при следующей смене позы);
+--   * игра заменила сам скрипт Animate -> одна полная перезагрузка (не чаще раза в 3 сек).
 task.spawn(function()
     while running do
         task.wait(1)
@@ -710,9 +719,10 @@ task.spawn(function()
             local char = LocalPlayer.Character
             local Animate = char and char == preparedCharacter and char:FindFirstChild("Animate")
             if Animate then
-                local ok, changed = pcall(writeSlotIds, Animate, false)
-                if ok and changed and os.clock() - lastRestart > 5 then
-                    restartAnimate(char, Animate)
+                if Animate ~= appliedAnimate then
+                    if os.clock() - lastRestart > 3 then requestApply({}) end
+                else
+                    pcall(writeSlotIds, Animate, false)
                 end
             end
         end
