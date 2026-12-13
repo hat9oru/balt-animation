@@ -42,83 +42,8 @@ local function track(conn)
     return conn
 end
 
-local Notifbro = {}
--- уведомление о смене анимации (единственное активное)
-local function NotifyAnim(titletxt, text, time)
-    coroutine.wrap(function()
-        local GUI = Instance.new("ScreenGui")
-        local Main = Instance.new("Frame", GUI)
-        local title = Instance.new("TextLabel", Main)
-        local message = Instance.new("TextLabel", Main)
-
-        GUI.Name = "BackgroundNotif"
-        GUI.Parent = BaltGui
-
-        local sw = workspace.CurrentCamera.ViewportSize.X
-        local sh = workspace.CurrentCamera.ViewportSize.Y
-        local nh = sh / 7
-        local nw = sw / 5
-
-        Main.Name = "MainFrame"
-        Main.BackgroundColor3 = Color3.new(0, 0, 0)
-        Main.BackgroundTransparency = 0.25
-        Main.BorderSizePixel = 0
-        Main.Size = UDim2.new(0, nw, 0, nh)
-
-        title.BackgroundColor3 = Color3.new(0, 0, 0)
-        title.BackgroundTransparency = 0.9
-        title.Size = UDim2.new(1, 0, 0, nh / 2)
-        title.Font = Enum.Font.GothamBold
-        title.Text = titletxt
-        title.TextColor3 = Color3.new(1, 1, 1)
-        title.TextScaled = true
-
-        message.BackgroundColor3 = Color3.new(0, 0, 0)
-        message.BackgroundTransparency = 1
-        message.Position = UDim2.new(0, 0, 0, nh / 2)
-        message.Size = UDim2.new(1, 0, 1, -nh / 2)
-        message.Font = Enum.Font.Gotham
-        message.Text = text
-        message.TextColor3 = Color3.new(1, 1, 1)
-        message.TextScaled = true
-
-        local offset = 50
-        for _, notif in ipairs(Notifbro) do
-            offset = offset + notif.Size.Y.Offset + 10
-        end
-
-        Main.Position = UDim2.new(1, 5, 0, offset)
-        table.insert(Notifbro, Main)
-
-        task.wait(0.1)
-        Main:TweenPosition(UDim2.new(1, -nw, 0, offset), Enum.EasingDirection.Out, Enum.EasingStyle.Bounce, 0.5, true)
-        Main:TweenSize(UDim2.new(0, nw * 1.06, 0, nh * 1.06), Enum.EasingDirection.Out, Enum.EasingStyle.Elastic, 0.5, true)
-        task.wait(0.1)
-        Main:TweenSize(UDim2.new(0, nw, 0, nh), Enum.EasingDirection.Out, Enum.EasingStyle.Elastic, 0.2, true)
-
-        task.wait(time)
-
-        Main:TweenSize(UDim2.new(0, nw * 1.06, 0, nh * 1.06), Enum.EasingDirection.In, Enum.EasingStyle.Elastic, 0.2, true)
-        task.wait(0.2)
-        Main:TweenSize(UDim2.new(0, nw, 0, nh), Enum.EasingDirection.In, Enum.EasingStyle.Elastic, 0.2, true)
-        task.wait(0.2)
-        Main:TweenPosition(UDim2.new(1, 5, 0, offset), Enum.EasingDirection.In, Enum.EasingStyle.Bounce, 0.5, true)
-        task.wait(0.1)
-
-        GUI:Destroy()
-        for i, notif in ipairs(Notifbro) do
-            if notif == Main then
-                table.remove(Notifbro, i)
-                break
-            end
-        end
-
-        for i, notif in ipairs(Notifbro) do
-            local newOffset = 50 + (nh + 10) * (i - 1)
-            notif:TweenPosition(UDim2.new(1, -nw, 0, newOffset), Enum.EasingDirection.Out, Enum.EasingStyle.Bounce, 0.5, true)
-        end
-    end)()
-end
+-- уведомления создаются ниже, после построения интерфейса (в стиле меню)
+local NotifyAnim = function() end
 
 -- =====================================================================
 --                         КОНСТАНТЫ И УТИЛИТЫ
@@ -781,17 +706,119 @@ end
 
 local setclip = setclipboard or toclipboard
 
-local function resolveAnimId(input)
-    local id = Util.cleanId(input)
+-- =====================================================================
+--   ПРОВЕРКА И ИСПРАВЛЕНИЕ ID АНИМАЦИЙ
+--   Почему свои анимации были "застывшими": чаще всего вставляют ID
+--   предмета из каталога (например, "Stylish Idle" или целый пак),
+--   а это НЕ ID анимации. Внутри такого предмета лежит папка с
+--   настоящими Animation. Раньше скрипт понимал только одиночную
+--   Animation и записывал ID предмета как есть -> анимация не грузилась.
+--   Теперь:
+--     1) скрипт реально загружает анимацию и проверяет, что она играет
+--        (у трека появляется длина);
+--     2) если не играет - достаёт настоящий ID из предмета каталога
+--        (ищет Animation внутри, с учётом слота: Animation1/2, WalkAnim, ...);
+--     3) если и так не вышло - пишет понятную причину, а не ставит "пустую" анимацию.
+-- =====================================================================
+local MarketplaceService = game:GetService("MarketplaceService")
+local Resolver = {ok = {}, map = {}}
+
+-- true = анимация реально загружается, false = нет, nil = проверить нельзя (нет персонажа)
+function Resolver.playable(id, timeout)
+    id = Util.cleanId(id)
+    if not id then return false end
+    if id == "0" or Resolver.ok[id] then return true end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local animator = hum and hum:FindFirstChildOfClass("Animator")
+    if not animator then return nil end
+    local anim = Instance.new("Animation")
+    anim.AnimationId = ANIM_PREFIX .. id
+    local ok, tr = pcall(function() return animator:LoadAnimation(anim) end)
+    if not ok or not tr then return false end
+    local t0 = os.clock()
+    while tr.Length <= 0 and os.clock() - t0 < (timeout or 4) do task.wait(0.05) end
+    local good = tr.Length > 0
+    pcall(function() tr:Destroy() end)
+    if good then Resolver.ok[id] = true end
+    return good
+end
+
+-- достаёт настоящие ID анимаций из предмета каталога / пака
+function Resolver.fromAsset(id, slotType)
+    id = Util.cleanId(id)
     if not id then return nil end
+    local key = id .. "|" .. tostring(slotType)
+    if Resolver.map[key] ~= nil then return Resolver.map[key] or nil end
     local ok, objs = pcall(function() return game:GetObjects("rbxassetid://" .. id) end)
-    if ok and type(objs) == "table" and objs[1] then
-        local obj = objs[1]
-        if obj:IsA("Animation") and obj.AnimationId ~= "" then
-            return obj.AnimationId:match("%d+") or id
+    if not ok or type(objs) ~= "table" or not objs[1] then
+        Resolver.map[key] = false
+        return nil
+    end
+    local found = {}
+    for _, root in ipairs(objs) do
+        local list = {}
+        if root:IsA("Animation") then table.insert(list, root) end
+        for _, d in ipairs(root:GetDescendants()) do
+            if d:IsA("Animation") then table.insert(list, d) end
+        end
+        for _, a in ipairs(list) do
+            local aid = Util.cleanId(a.AnimationId)
+            if aid and aid ~= id and aid ~= "0" then table.insert(found, {name = a.Name, id = aid}) end
+        end
+        pcall(function() root:Destroy() end)
+    end
+    if #found == 0 then
+        Resolver.map[key] = false
+        return nil
+    end
+    local wanted = SLOTS[slotType] and SLOTS[slotType].anims or {}
+    local res = {}
+    for i, animName in ipairs(wanted) do
+        for _, f in ipairs(found) do
+            if f.name == animName then res[i] = f.id break end
         end
     end
-    return id
+    res[1] = res[1] or found[1].id
+    if slotType == "Idle" then res[2] = res[2] or (found[2] and found[2].id) or res[1] end
+    Resolver.map[key] = res
+    return res
+end
+
+-- понятная причина, почему анимация не работает
+function Resolver.reason(id)
+    local ok, info = pcall(function() return MarketplaceService:GetProductInfo(tonumber(id)) end)
+    if not ok or type(info) ~= "table" then return "asset not found — check the ID" end
+    local at = tonumber(info.AssetTypeId) or 0
+    if at == 24 then
+        return "animation is private or not allowed in this game"
+    elseif (at >= 48 and at <= 56) or at == 61 then
+        return "catalog item — copy the real animation ID (executor can't read it)"
+    end
+    return "'" .. tostring(info.Name) .. "' is not an animation"
+end
+
+-- проверяет слот целиком. Возвращает ok, исправленные данные, changed, причина
+function Resolver.ensure(slotType, data)
+    local value = Util.normalizeSlot(slotType, data)
+    if value == nil then return false, nil, false, "invalid ID" end
+    local ids = type(value) == "table" and {value[1], value[2]} or {value}
+    local changed = false
+    for i, id in ipairs(ids) do
+        local good = Resolver.playable(id)
+        if good == false then
+            local res = Resolver.fromAsset(id, slotType)
+            local candidate = res and (res[i] or res[1])
+            if candidate and Resolver.playable(candidate) ~= false then
+                ids[i] = candidate
+                changed = true
+            else
+                return false, nil, false, Resolver.reason(id)
+            end
+        end
+    end
+    local out = (slotType == "Idle") and {ids[1], ids[2] or ids[1]} or ids[1]
+    return true, out, changed
 end
 
 -- =====================================================================
@@ -1733,6 +1760,117 @@ local function setStatus(text, kind)
     end)
 end
 
+-- =====================================================================
+--                   УВЕДОМЛЕНИЯ (в стиле меню)
+-- =====================================================================
+UI.Toasts = New("Frame", {
+    Name = "Toasts", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 16),
+    Size = UDim2.new(0, 290, 1, -32), BackgroundTransparency = 1, ZIndex = 50, Parent = gui,
+}, {
+    New("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Right}),
+})
+UI.ToastScale = New("UIScale", {Scale = math.clamp(baseScale, 0.8, 1.05), Parent = UI.Toasts})
+
+local TOAST_H, TOAST_MAX = 60, 4
+local toastCount, activeToasts = 0, {}
+
+local function fadeToast(t, show, time)
+    for _, f in ipairs(t.fades) do
+        Tween(f[1], time, {[f[2]] = show and f[3] or 1})
+    end
+end
+
+local function dismissToast(t)
+    if t.closing then return end
+    t.closing = true
+    for i, x in ipairs(activeToasts) do
+        if x == t then table.remove(activeToasts, i) break end
+    end
+    Tween(t.card, 0.22, {Position = UDim2.fromOffset(40, 0)}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+    fadeToast(t, false, 0.2)
+    task.delay(0.2, function()
+        Tween(t.holder, 0.18, {Size = UDim2.new(1, 0, 0, 0)})
+        task.delay(0.2, function() pcall(function() t.holder:Destroy() end) end)
+    end)
+end
+
+-- main - крупный текст, sub - пояснение, badge - метка справа
+local function Notify(main, sub, badge, badgeColor, duration, kind)
+    if not gui.Parent then return end
+    duration = math.max(tonumber(duration) or 2.5, 2.5)
+    toastCount += 1
+    local holder = New("Frame", {Size = UDim2.new(1, 0, 0, TOAST_H), BackgroundTransparency = 1, LayoutOrder = -toastCount, Parent = UI.Toasts})
+    local card = New("Frame", {
+        Size = UDim2.fromScale(1, 1), Position = UDim2.fromOffset(60, 0), BackgroundColor3 = Theme.Panel,
+        BackgroundTransparency = 1, BorderSizePixel = 0, Parent = holder,
+    }, {
+        Corner(10),
+        New("UIGradient", {Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(200, 200, 216)), Rotation = 90}),
+    })
+    local stroke = Stroke(nil, 1, 1)
+    stroke.Parent = card
+    local isError = kind == "error"
+    local bar = New("Frame", {
+        Position = UDim2.new(0, 11, 0, 13), Size = UDim2.new(0, 3, 1, -26), BackgroundColor3 = isError and Theme.Danger or Color3.new(1, 1, 1),
+        BackgroundTransparency = 1, BorderSizePixel = 0, Parent = card,
+    }, {Round()})
+    if not isError then themedGradient(90).Parent = bar end
+    local titleL = Label({
+        Text = tostring(main or ""), Font = Enum.Font.GothamBold, TextSize = 13, TextTransparency = 1,
+        Position = UDim2.fromOffset(24, 11), Size = UDim2.new(1, badge and -104 or -36, 0, 17),
+        TextTruncate = Enum.TextTruncate.AtEnd, Parent = card,
+    })
+    local subL = Label({
+        Text = tostring(sub or ""), TextSize = 12, TextColor3 = isError and Color3.fromRGB(255, 150, 160) or Theme.SubText,
+        TextTransparency = 1, Position = UDim2.fromOffset(24, 30), Size = UDim2.new(1, -36, 0, 16),
+        TextTruncate = Enum.TextTruncate.AtEnd, Parent = card,
+    })
+    local progress = New("Frame", {
+        Position = UDim2.new(0, 11, 1, -5), Size = UDim2.new(1, -22, 0, 2), BackgroundColor3 = isError and Theme.Danger or Color3.new(1, 1, 1),
+        BackgroundTransparency = 1, BorderSizePixel = 0, Parent = card,
+    }, {Round()})
+    if not isError then themedGradient(0).Parent = progress end
+
+    local t = {holder = holder, card = card, fades = {
+        {card, "BackgroundTransparency", 0.04}, {stroke, "Transparency", 0.25}, {bar, "BackgroundTransparency", 0},
+        {titleL, "TextTransparency", 0}, {subL, "TextTransparency", 0}, {progress, "BackgroundTransparency", 0.45},
+    }}
+    if badge then
+        local color = badgeColor or Theme.Accent
+        local b = Label({
+            Text = tostring(badge), Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = color, TextTransparency = 1,
+            TextXAlignment = Enum.TextXAlignment.Center, BackgroundColor3 = color, BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -11, 0, 11), Size = UDim2.fromOffset(64, 18), Parent = card,
+        }, {Round()})
+        table.insert(t.fades, {b, "TextTransparency", 0})
+        table.insert(t.fades, {b, "BackgroundTransparency", 0.82})
+    end
+
+    table.insert(activeToasts, t)
+    while #activeToasts > TOAST_MAX do dismissToast(activeToasts[1]) end
+
+    Tween(card, 0.35, {Position = UDim2.fromOffset(0, 0)}, Enum.EasingStyle.Back)
+    fadeToast(t, true, 0.25)
+    Tween(progress, duration, {Size = UDim2.new(0, 0, 0, 2)}, Enum.EasingStyle.Linear)
+    card.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dismissToast(t)
+        end
+    end)
+    task.delay(duration, function() dismissToast(t) end)
+end
+
+-- совместимость со старыми вызовами NotifyAnim(тип, имя, время)
+NotifyAnim = function(title, text, time)
+    if SLOTS[title] then
+        Notify(text, "Animation applied", TYPE_LABEL[title], TypeColor[title], time)
+    elseif title == "Config" then
+        Notify(text, "Config loaded", "Config", nil, time)
+    else
+        Notify(title, text, nil, nil, time)
+    end
+end
+
 -- страницы
 UI.Pages = {}
 local function makePage(name)
@@ -1964,20 +2102,40 @@ end)
 onEntryClick = function(e)
     if e.kind == "anim" then
         task.spawn(function()
+            if e.checking then return end
+            e.checking = true
+            -- проверяем, что анимация реально грузится; ID из каталога исправляем на настоящий
+            local okId, fixed, changed, why = Resolver.ensure(e.type, e.data)
+            e.checking = false
+            if not okId then
+                setStatus("Can't apply " .. e.name .. ": " .. tostring(why), "error")
+                Notify(e.name, tostring(why), "Error", Theme.Danger, 4, "error")
+                return
+            end
+            if changed then
+                e.data = fixed
+                if Animations[e.type] and Animations[e.type][e.name] ~= nil then
+                    Animations[e.type][e.name] = fixed
+                    saveDatabase()
+                end
+            end
             local ok, reason = setAnimation(e.type, e.data, e.name)
             if ok then
-                NotifyAnim(e.type, e.name, 1)
-                setStatus("Applied " .. e.name .. "  ·  " .. TYPE_LABEL[e.type])
+                NotifyAnim(e.type, e.name, 2.5)
+                setStatus("Applied " .. e.name .. "  ·  " .. TYPE_LABEL[e.type] .. (changed and "  (ID fixed)" or ""))
                 onStateChanged()
             elseif reason ~= "busy" then
                 setStatus("Could not apply " .. e.name .. " (" .. tostring(reason) .. ")", "error")
+                Notify(e.name, tostring(reason), "Error", Theme.Danger, 4, "error")
             end
         end)
     elseif e.kind == "emote" then
         if PlayEmote(e.data) then
             setStatus("Playing emote " .. e.name, "info")
+            Notify(e.name, "Playing emote", "Emote", TypeColor.Emote, 2.5)
         else
             setStatus("Could not play emote " .. e.name, "error")
+            Notify(e.name, "Could not play emote", "Error", Theme.Danger, 3, "error")
         end
     end
 end
@@ -2117,15 +2275,20 @@ UI.CreateBtn.MouseButton1Click:Connect(function()
     if name == "" then setStatus("Enter an animation name", "error") return end
     if not Util.cleanId(raw1) then setStatus("Enter a valid AnimID", "error") return end
     creating = true
-    UI.CreateBtn.Text = "Resolving..."
+    UI.CreateBtn.Text = "Checking..."
     task.spawn(function()
         local t = creatorType
-        local id1 = resolveAnimId(raw1)
-        local data = id1
-        if t == "Idle" then
-            local id2 = Util.cleanId(raw2) and resolveAnimId(raw2) or id1
-            data = {id1, id2}
+        local data = (t == "Idle") and {raw1, Util.cleanId(raw2) and raw2 or raw1} or raw1
+        local ok, fixed, changed, reason = Resolver.ensure(t, data)
+        if not ok then
+            setStatus("Not added: " .. tostring(reason), "error")
+            Notify(name, tostring(reason), "Error", Theme.Danger, 4, "error")
+            UI.CreateBtn.Text = "Create animation"
+            creating = false
+            return
         end
+        data = fixed
+        if changed then setStatus("Catalog ID converted to the real animation ID", "info") end
         Animations[t] = Animations[t] or {}
         local existed = Animations[t][name] ~= nil
         Animations[t][name] = data
@@ -2301,7 +2464,7 @@ UI.CfgLoadBtn.MouseButton1Click:Connect(function()
     if not selectedConfig then return end
     if Configs.apply(selectedConfig) then
         onStateChanged()
-        NotifyAnim("Config", selectedConfig, 1)
+        NotifyAnim("Config", selectedConfig, 2.5)
         setStatus("Loaded config '" .. selectedConfig .. "'")
     else
         setStatus("Could not load config", "error")
@@ -2756,6 +2919,7 @@ track(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
     baseScale = computeScale()
     if windowOpen then UI.RootScale.Scale = baseScale end
     UI.OpenScale.Scale = openBaseScale()
+    UI.ToastScale.Scale = math.clamp(baseScale, 0.8, 1.05)
 end))
 
 -- =====================================================================
